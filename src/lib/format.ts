@@ -23,6 +23,7 @@ export function fmtDur(secs: number) {
 /** 4:30 for odd lengths, otherwise like fmtDur. */
 export function fmtStepDur(secs: number | null | undefined) {
   if (secs == null) return "";
+  secs = Math.round(secs);
   return secs % 60
     ? `${Math.floor(secs / 60)}:${String(Math.round(secs % 60)).padStart(2, "0")}`
     : fmtDur(secs);

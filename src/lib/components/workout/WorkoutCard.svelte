@@ -26,7 +26,7 @@
 <div
   class={cn(
     "flex h-37.5 min-w-0 cursor-pointer flex-col gap-1.25 rounded-lg border bg-card p-2.5 shadow-card transition-colors hover:border-faint",
-    st === "new" && row.date === app.week[0]?.iso && "border-primary/40",
+    st === "new" && app.week.some((day) => day.today && day.iso === row.date) && "border-primary/40",
     st === "changed" && "border-changed/60",
     (st === "on_igpsport" || st === "done") && "bg-muted shadow-none",
     (st === "skipped" || !ride) && "border-dashed bg-transparent shadow-none",

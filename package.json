@@ -8,6 +8,7 @@
     "ui": "vite",
     "build:ui": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test:ui": "node --experimental-strip-types --test scripts/workout.test.mjs",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml",
     "icons": "tauri icon app-icon.svg"
   },

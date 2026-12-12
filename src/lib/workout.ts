@@ -1,4 +1,4 @@
-import { fmtDur, fmtStepDur } from "./format";
+import { fmtStepDur } from "./format.ts";
 import type { Seg, Step, Target } from "./types";
 
 // Zone colours are design tokens (app.css). Class names are spelled out so Tailwind finds them.
@@ -40,14 +40,13 @@ const zoneMid = (z: number) => ZONE_MID[Math.min(7, Math.max(1, Math.round(z))) 
 function stepPct(s: Step, ftp?: number | null) {
   const u = lc(s.power?.units);
   if (u === "%ftp") return mid(s.power);
-  if (s._power && ftp) {
-    const m = mid(s._power);
-    return m == null ? null : (m / ftp) * 100;
-  }
   if (u === "power_zone") {
-    const m = mid(s.power);
-    return m == null ? null : zoneMid(m);
+    const a = s.power?.start ?? s.power?.value ?? s.power?.end;
+    const b = s.power?.end ?? s.power?.value ?? a;
+    if (a != null && b != null) return (zoneMid(a) + zoneMid(b)) / 2;
   }
+  const watts = mid(s._power) ?? (u === "w" ? mid(s.power) : null);
+  if (watts != null && ftp && ftp > 0) return (watts / ftp) * 100;
   return null;
 }
 
@@ -99,14 +98,29 @@ export type StepRow =
       cadence: string;
     };
 
+function fixedDuration(steps: Step[]): number | null {
+  let total = 0;
+  for (const s of steps) {
+    if (!s || s.until_lap_press) return null;
+    if (s.reps && Array.isArray(s.steps)) {
+      const nested = fixedDuration(s.steps);
+      if (nested == null) return null;
+      total += nested * s.reps;
+    } else if (s.duration && s.duration > 0) total += +s.duration;
+    else return null;
+  }
+  return total;
+}
+
 /** Flatten steps and repeats into table rows. */
 export function stepRows(steps: Step[] | null | undefined, ftp?: number | null, inside = false): StepRow[] {
   const out: StepRow[] = [];
   for (const s of steps || []) {
     if (!s || typeof s !== "object") continue;
     if (s.reps && Array.isArray(s.steps) && s.steps.length) {
-      const secs = s.steps.reduce((a, c) => a + (+(c.duration ?? 0) || 0), 0) * s.reps;
-      out.push({ kind: "rep", label: `${s.reps}× ${s.text?.trim() || "repeat"} · ${fmtDur(secs)}` });
+      const secs = fixedDuration(s.steps);
+      const time = secs == null ? "open duration" : fmtStepDur(secs * s.reps);
+      out.push({ kind: "rep", label: `${s.reps}× ${s.text?.trim() || "repeat"} · ${time}` });
       out.push(...stepRows(s.steps, ftp, true));
       continue;
     }
@@ -155,8 +169,8 @@ export function peakUpper(steps: Step[] | null | undefined, ftp?: number | null)
     }
     const u = lc(s.power?.units);
     if (u === "%ftp") peak = Math.max(peak, hi(s.power));
-    else if (s._power && ftp) peak = Math.max(peak, (hi(s._power) / ftp) * 100);
     else if (u === "power_zone") peak = Math.max(peak, zoneMid(hi(s.power)));
+    else if (ftp && ftp > 0) peak = Math.max(peak, (hi(s._power ?? (u === "w" ? s.power : undefined)) / ftp) * 100);
   }
   return peak;
 }
@@ -164,7 +178,7 @@ export function peakUpper(steps: Step[] | null | undefined, ftp?: number | null)
 export interface Bar {
   points: string;
   zone: number;
-  title: string;
+  end: number;
 }
 
 /** Profile polygons in a W×H box, scaled so `top` % FTP reaches the top edge. */
@@ -172,16 +186,15 @@ export function bars(segs: Seg[], W: number, H: number, top: number, minH: numbe
   const total = segs.reduce((a, s) => a + s.secs, 0);
   if (!total) return [];
   const y = (v: number) => (v <= 0 ? H - minH : H - Math.max(minH, (v / top) * H)).toFixed(2);
-  let x = 0;
+  let end = 0;
   return segs.map((s) => {
-    const x0 = x.toFixed(2);
-    x += (s.secs / total) * W;
-    const x1 = x.toFixed(2);
-    const pct = s.from === s.to ? Math.round(s.from) : `${Math.round(s.from)} → ${Math.round(s.to)}`;
+    const x0 = (end / total * W).toFixed(2);
+    end += s.secs;
+    const x1 = (end / total * W).toFixed(2);
     return {
       points: `${x0},${H} ${x0},${y(s.from)} ${x1},${y(s.to)} ${x1},${H}`,
       zone: zoneOf((s.from + s.to) / 2),
-      title: `${fmtStepDur(s.secs)} · ${pct}% FTP`,
+      end,
     };
   });
 }

@@ -17,7 +17,7 @@
   const openSettings = () => (app.settingsOpen = true);
 </script>
 
-<div class="grid h-screen grid-rows-[auto_1fr_auto]">
+<div class="grid h-screen grid-rows-[auto_1fr_auto]" inert={!!app.viewRow}>
   <TopBar />
 
   <main class="overflow-auto">

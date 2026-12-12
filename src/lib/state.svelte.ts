@@ -57,6 +57,7 @@ class AppState {
   changedCount = $derived(this.toSend.filter((r) => r.status === "changed").length);
   onBikeCount = $derived(this.rows.filter((r) => r.status === "on_igpsport").length);
   skippedCount = $derived(this.rows.filter((r) => PENDING(r) && this.skipped.has(r.eventId)).length);
+  unstructuredCount = $derived(this.rows.filter((r) => r.status === "no_steps").length);
   /** Totals for the headline: what you're sending, or the whole week once it's all on the bike. */
   totals = $derived.by(() => {
     const list = this.toSend.length ? this.toSend : this.ahead;
@@ -68,7 +69,11 @@ class AppState {
   ahead = $derived(this.rows.filter(AHEAD));
   byDay = $derived.by(() => {
     const m = new Map<string, PlannedRow[]>();
-    for (const r of this.rows) m.set(r.date, [...(m.get(r.date) ?? []), r]);
+    for (const r of this.rows) {
+      const list = m.get(r.date);
+      if (list) list.push(r);
+      else m.set(r.date, [r]);
+    }
     return m;
   });
 
@@ -129,7 +134,7 @@ class AppState {
       if (seq !== this.loadSeq) return;
       this.rows = rows;
       this.live.clear();
-      if (force) this.skipped.clear();
+      if (force) this.includeSkipped();
       this.checkedAt = queryClient.getQueryState(weekKey(range))?.dataUpdatedAt ?? Date.now();
       this.now = Date.now();
       this.health = { icu: "ok", igp: "ok" };
@@ -170,6 +175,10 @@ class AppState {
     else this.skipped.add(r.eventId);
   }
 
+  includeSkipped() {
+    for (const row of this.rows) this.skipped.delete(row.eventId);
+  }
+
   /** Send everything due, or just `only`. `force` re-sends workouts that are already current. */
   async upload(only?: number[], force = false) {
     const ids = only ?? this.toSend.map((r) => r.eventId);
@@ -197,6 +206,7 @@ class AppState {
   async saveSettings(args: SaveSettingsArgs) {
     await api.saveSettings(args);
     this.addLog("Settings saved.");
+    this.skipped.clear();
     queryClient.clear(); // another account means other workouts
     await this.loadSettings();
     this.load(true);
@@ -206,6 +216,7 @@ class AppState {
     try {
       await api.forgetCredentials();
       this.addLog("Credentials removed.");
+      this.skipped.clear();
       queryClient.clear();
       await this.loadSettings();
       this.rows = [];

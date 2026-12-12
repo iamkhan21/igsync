@@ -49,7 +49,7 @@
 <svelte:window {onkeydown} />
 
 <div class="fixed inset-0 z-10 grid grid-rows-[auto_1fr] bg-background" role="dialog" aria-modal="true" aria-labelledby="v-title">
-  <div class="flex items-center gap-2.5 border-b bg-card px-5 py-3">
+  <div class="flex flex-wrap items-center gap-2.5 border-b bg-card px-5 py-3">
     <Button bind:ref={back} variant="ghost" class="text-muted-foreground" title="Back to the week (Esc)" onclick={close}>
       <ChevronLeft /> Week
     </Button>
@@ -64,24 +64,26 @@
     <span class="num ml-1 text-[12.5px] text-faint">{app.viewIndex + 1} of {app.rows.length}</span>
     <span class="flex-1"></span>
     <StatusChip {row} />
-    {#if pending}
-      <Button variant="outline" size="lg" disabled={app.busy} onclick={() => app.toggleSkip(row)}
-        title={skipped ? "Send it with the others again" : "Leave it out when you press Send"}>
-        {skipped ? "Include again" : "Skip this time"}
-      </Button>
-      <Button size="lg" disabled={app.busy} onclick={() => app.upload([row.eventId])}>
-        <ArrowUp /> {sending ? "Sending…" : row.status === "changed" ? "Send update" : "Send this workout"}
-      </Button>
-    {:else if row.status === "on_igpsport"}
-      <Button variant="outline" size="lg" disabled={app.busy} title="Send it again even though nothing changed"
-        onclick={() => app.upload([row.eventId], true)}>
-        <ArrowUp /> {sending ? "Sending…" : "Re-send"}
-      </Button>
-    {:else}
-      <Button size="lg" disabled>
-        {({ unsupported: "Not a ride", completed: "Done", missed: "In the past", no_steps: "No steps to send" } as Record<string, string>)[row.status]}
-      </Button>
-    {/if}
+    <div class="flex flex-wrap gap-2.5 max-[720px]:w-full max-[720px]:justify-end">
+      {#if pending}
+        <Button variant="outline" size="lg" disabled={app.busy} onclick={() => app.toggleSkip(row)}
+          title={skipped ? "Send it with the others again" : "Leave it out when you press Send"}>
+          {skipped ? "Include again" : "Skip this time"}
+        </Button>
+        <Button size="lg" disabled={app.busy} onclick={() => app.upload([row.eventId])}>
+          <ArrowUp /> {sending ? "Sending…" : row.status === "changed" ? "Send update" : "Send this workout"}
+        </Button>
+      {:else if row.status === "on_igpsport"}
+        <Button variant="outline" size="lg" disabled={app.busy} title="Send it again even though nothing changed"
+          onclick={() => app.upload([row.eventId], true)}>
+          <ArrowUp /> {sending ? "Sending…" : "Re-send"}
+        </Button>
+      {:else}
+        <Button size="lg" disabled>
+          {({ unsupported: "Not a ride", completed: "Done", missed: "In the past", no_steps: "No steps to send" } as Record<string, string>)[row.status]}
+        </Button>
+      {/if}
+    </div>
   </div>
 
   <div class="overflow-auto px-5 pt-6 pb-10" bind:this={body}>
@@ -100,7 +102,9 @@
         </div>
       </div>
 
-      <PowerChart segs={row.profile ?? []} steps={row.steps} ftp={row.ftp} />
+      {#key row.eventId}
+        <PowerChart segs={row.profile ?? []} steps={row.steps} ftp={row.ftp} />
+      {/key}
 
       <div class="grid items-start gap-5 min-[860px]:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
         <StepsTable {row} />

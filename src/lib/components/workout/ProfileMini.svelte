@@ -1,13 +1,14 @@
 <script lang="ts">
   import { bars, ZONE_FILL } from "$lib/workout";
+  import { profilePeak } from "$lib/profile";
   import type { Seg } from "$lib/types";
 
   let { segs }: { segs: Seg[] } = $props();
 
   const W = 100, H = 30;
   // Same scale for every card, so workouts compare at a glance.
-  const top = $derived(Math.max(130, ...segs.map((s) => Math.max(s.from, s.to))));
-  const shapes = $derived(bars(segs, W, H, top, 1.4));
+  const peak = $derived(profilePeak(segs));
+  const shapes = $derived(peak ? bars(segs, W, H, Math.max(130, peak), 1.4) : []);
 </script>
 
 {#if shapes.length}

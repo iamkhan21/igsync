@@ -4,6 +4,7 @@
   import CircleArrowUp from "@lucide/svelte/icons/circle-arrow-up";
   import CircleCheck from "@lucide/svelte/icons/circle-check";
   import Calendar from "@lucide/svelte/icons/calendar";
+  import CircleMinus from "@lucide/svelte/icons/circle-minus";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import { app } from "$lib/state.svelte";
   import { fmtDur } from "$lib/format";
@@ -29,8 +30,10 @@
           <LoaderCircle class="size-5.5 flex-none animate-spin" />Checking {which}…
         {:else if n}
           <CircleArrowUp class="size-6 flex-none text-primary-text" strokeWidth={2.2} />{plural(n, "workout")} to send to your bike
-        {:else if app.ahead.length}
-          <CircleCheck class="size-6 flex-none text-ok" strokeWidth={2.2} />Your bike is up to date
+        {:else if app.skippedCount || app.unstructuredCount}
+          <CircleMinus class="size-6 flex-none text-warn" />Nothing selected to send
+        {:else if app.onBikeCount}
+          <CircleCheck class="size-6 flex-none text-ok" strokeWidth={2.2} />iGPSPORT is up to date
         {:else}
           <Calendar class="size-5.5 flex-none text-muted-foreground" />{nothingLeft ? "Nothing left" : "Nothing planned"} {which}
         {/if}
@@ -38,13 +41,14 @@
       <div class="mt-1.5 flex flex-wrap gap-x-4 gap-y-1.5 text-[13px] text-muted-foreground">
         {#if checking}
           <span>Reading intervals.icu and iGPSPORT</span>
-        {:else if n}
+        {:else if n || app.skippedCount || app.unstructuredCount}
           {#if app.newCount}<span class="inline-flex items-center gap-1.5">{@render dot("border-2 border-primary-text")}{app.newCount} new</span>{/if}
           {#if app.changedCount}<span class="inline-flex items-center gap-1.5">{@render dot("bg-changed")}{app.changedCount} changed since you sent {app.changedCount === 1 ? "it" : "them"}</span>{/if}
-          {#if app.onBikeCount}<span class="inline-flex items-center gap-1.5">{@render dot("bg-ok")}{app.onBikeCount} already on your bike</span>{/if}
+          {#if app.onBikeCount}<span class="inline-flex items-center gap-1.5">{@render dot("bg-ok")}{app.onBikeCount} on iGPSPORT</span>{/if}
           {#if app.skippedCount}<span class="inline-flex items-center gap-1.5">{@render dot("bg-faint")}{app.skippedCount} skipped</span>{/if}
+          {#if app.unstructuredCount}<span>{plural(app.unstructuredCount, "ride")} without steps</span>{/if}
         {:else if app.ahead.length}
-          <span>{plural(app.onBikeCount, "workout")} on iGPSPORT{app.skippedCount ? ` · ${app.skippedCount} skipped` : ""} · open the iGPSPORT app to sync your head unit</span>
+          <span>{plural(app.onBikeCount, "workout")} on iGPSPORT · open the iGPSPORT app to sync your head unit</span>
         {:else if nothingLeft && app.weekOffset === 0}
           <span>Next week's workouts are one click away: <button class="font-semibold text-primary-text hover:underline" onclick={() => app.showWeek(1)}>Next week</button></span>
         {:else if nothingLeft}
@@ -59,6 +63,9 @@
         <div><b class="text-lg font-semibold text-foreground">{fmtDur(app.totals.secs)}</b> to ride</div>
         {#if app.totals.load}<div>{Math.round(app.totals.load)} load</div>{/if}
       </div>
+    {/if}
+    {#if !checking && app.skippedCount}
+      <Button variant="outline" disabled={app.busy} onclick={() => app.includeSkipped()}>Include skipped ({app.skippedCount})</Button>
     {/if}
     {#if !checking && n}
       <Button class="h-11 rounded-[10px] px-5 text-sm" disabled={app.busy} onclick={() => app.upload()}>
