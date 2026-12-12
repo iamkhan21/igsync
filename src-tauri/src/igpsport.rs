@@ -1,0 +1,141 @@
+//! iGPSPORT: login and custom-workout list/create via the mobile JSON API.
+
+use std::collections::HashSet;
+
+use anyhow::{bail, Context, Result};
+use reqwest::Client;
+use serde_json::{json, Value};
+
+const LOGIN_URL: &str = "https://prod.en.igpsport.com/service/auth/account/login";
+const MOBILE_API: &str = "https://prod.en.igpsport.com/service/mobile/api";
+
+/// Integer from a JSON number or numeric string.
+fn as_i64(v: &Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| v.as_f64().map(|f| f as i64))
+        .or_else(|| v.as_str()?.trim().parse().ok())
+}
+
+pub struct Igp {
+    client: Client,
+    token: String,
+}
+
+impl Igp {
+    pub async fn login(client: Client, user: &str, password: &str) -> Result<Self> {
+        let resp = client
+            .post(LOGIN_URL)
+            .json(&json!({ "appId": "igpsport-web", "username": user, "password": password }))
+            .send()
+            .await
+            .context("could not reach iGPSPORT")?;
+        let status = resp.status();
+        let body: Value = resp
+            .json()
+            .await
+            .with_context(|| format!("iGPSPORT login failed: HTTP {status}, non-JSON body"))?;
+
+        let token = body
+            .get("data")
+            .and_then(|d| d.get("access_token"))
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty());
+        let Some(token) = token else {
+            let msg = body
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("HTTP {status}"));
+            bail!("iGPSPORT login failed: {msg} — check your email and password");
+        };
+
+        Ok(Self { client, token: token.to_string() })
+    }
+
+    /// Every custom-workout id currently in the iGPSPORT account.
+    pub async fn custom_workout_ids(&self) -> Result<HashSet<i64>> {
+        const PAGE_SIZE: usize = 50;
+        let url = format!("{MOBILE_API}/WorkOut/CustomWorkout");
+        let mut ids = HashSet::new();
+        let mut page = 1;
+        loop {
+            let body: Value = self
+                .client
+                .get(&url)
+                .query(&[("PageIndex", page.to_string()), ("PageSize", PAGE_SIZE.to_string())])
+                .bearer_auth(&self.token)
+                .send()
+                .await
+                .context("could not list iGPSPORT workouts")?
+                .error_for_status()
+                .context("iGPSPORT workout list failed")?
+                .json()
+                .await?;
+            if body.get("code").and_then(Value::as_i64) != Some(0) {
+                break;
+            }
+            let items = body
+                .get("data")
+                .and_then(|d| d.get("items"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if items.is_empty() {
+                break;
+            }
+            for item in &items {
+                let id = ["workoutId", "id", "workout_id"]
+                    .iter()
+                    .find_map(|k| item.get(*k).and_then(as_i64));
+                if let Some(id) = id {
+                    ids.insert(id);
+                }
+            }
+            if items.len() < PAGE_SIZE {
+                break;
+            }
+            page += 1;
+        }
+        Ok(ids)
+    }
+
+    /// The workout as iGPSPORT stored it (its `structure` of steps), for read-back checks.
+    pub async fn workout_detail(&self, id: i64) -> Result<Option<Value>> {
+        let url = format!("{MOBILE_API}/WorkOut/GetWorkOutDetail");
+        let body: Value = self
+            .client
+            .get(url)
+            .query(&[("id", id.to_string())])
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("could not reach iGPSPORT")?
+            .json()
+            .await?;
+        if body.get("code").and_then(Value::as_i64) != Some(0) {
+            return Ok(None);
+        }
+        Ok(body.get("data").cloned())
+    }
+
+    /// Create (or update, when body.data.id is set) a custom workout. Returns its id.
+    pub async fn upload_workout(&self, body: &Value) -> Result<Option<i64>> {
+        let url = format!("{MOBILE_API}/WorkOut/EditCustomWorkOut");
+        let resp = self
+            .client
+            .post(url)
+            .bearer_auth(&self.token)
+            .json(body)
+            .send()
+            .await
+            .context("could not reach iGPSPORT")?;
+        if !resp.status().is_success() {
+            return Ok(None);
+        }
+        let data: Value = resp.json().await?;
+        if data.get("code").and_then(Value::as_i64) != Some(0) {
+            return Ok(None);
+        }
+        Ok(data.get("data").and_then(|d| d.get("workoutId")).and_then(as_i64))
+    }
+}

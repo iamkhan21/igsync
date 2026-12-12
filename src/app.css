@@ -1,0 +1,171 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/* Dark mode follows Windows, as before. */
+@custom-variant dark (@media (prefers-color-scheme: dark));
+
+/* bits-ui marks state as data-state="…"; shadcn-svelte components style it with these short names. */
+@custom-variant data-open (&:where([data-state="open"]));
+@custom-variant data-closed (&:where([data-state="closed"]));
+@custom-variant data-checked (&:where([data-state="checked"]));
+@custom-variant data-unchecked (&:where([data-state="unchecked"]));
+@custom-variant data-disabled (&:where([data-disabled]));
+
+/*
+ * Design tokens. The names follow shadcn-svelte, so its components pick them up;
+ * the values are igsync's palette. ok/warn and the seven power zones are our own.
+ */
+:root {
+  --radius: 0.625rem;
+
+  --background: #f4f3ef;
+  --foreground: #1b1a17;
+  --card: #ffffff;
+  --card-foreground: #1b1a17;
+  --popover: #ffffff;
+  --popover-foreground: #1b1a17;
+  /* Slightly deeper than the logo orange so white text on it and orange text on white pass 4.5:1. */
+  --primary: #cc4c06;
+  --primary-hover: #b04406;
+  --primary-foreground: #ffffff;
+  --primary-text: #c24a08;
+  --primary-soft: #fdeee4;
+  --secondary: #f9f8f5;
+  --secondary-foreground: #1b1a17;
+  --muted: #f9f8f5;
+  --muted-foreground: #6f6d66;
+  --faint: #a19f97;
+  --accent: #f9f8f5;
+  --accent-foreground: #1b1a17;
+  --destructive: #c92a2a;
+  --destructive-soft: #fde8e8;
+  --ok: #23864a;
+  --ok-soft: #e4f3e9;
+  --warn: #8f5a04;
+  --warn-soft: #fbf1dd;
+  --changed: #c98a06;
+  --border: #e6e4dd;
+  --input: #e6e4dd;
+  --ring: #cc4c06;
+  --none: #d9d7d0;
+
+  --z1: #8d99ae;
+  --z2: #3b82c4;
+  --z3: #2f9e66;
+  --z4: #c99a00;
+  --z5: #ec7a1c;
+  --z6: #d9412b;
+  --z7: #9c2a80;
+
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.04), 0 2px 8px rgb(0 0 0 / 0.04);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #121211;
+    --foreground: #edece8;
+    --card: #1b1a18;
+    --card-foreground: #edece8;
+    --popover: #1b1a18;
+    --popover-foreground: #edece8;
+    --primary: #ff7b33;
+    --primary-hover: #ff9152;
+    --primary-foreground: #1a0d05;
+    --primary-text: #ff9152;
+    --primary-soft: #3a2418;
+    --secondary: #22211e;
+    --secondary-foreground: #edece8;
+    --muted: #22211e;
+    --muted-foreground: #9b998f;
+    --faint: #6b6962;
+    --accent: #22211e;
+    --accent-foreground: #edece8;
+    --destructive: #ff6b6b;
+    --destructive-soft: #3a1717;
+    --ok: #5ccf86;
+    --ok-soft: #17301f;
+    --warn: #e9b44c;
+    --warn-soft: #36290f;
+    --changed: #e9b44c;
+    --z4: #dba800;
+    --border: #2e2d29;
+    --input: #2e2d29;
+    --ring: #ff7b33;
+    --none: #3a3934;
+    --shadow-card: none;
+    color-scheme: dark;
+  }
+}
+
+@theme inline {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, monospace;
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-soft: var(--primary-soft);
+  --color-primary-text: var(--primary-text);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-soft: var(--destructive-soft);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-changed: var(--changed);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-z0: var(--none);
+  --color-z1: var(--z1);
+  --color-z2: var(--z2);
+  --color-z3: var(--z3);
+  --color-z4: var(--z4);
+  --color-z5: var(--z5);
+  --color-z6: var(--z6);
+  --color-z7: var(--z7);
+
+  --shadow-card: var(--shadow-card);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body {
+    height: 100%;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+@utility num {
+  font-variant-numeric: tabular-nums;
+}

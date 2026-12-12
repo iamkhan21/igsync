@@ -1,0 +1,437 @@
+mod convert;
+mod igpsport;
+mod intervals;
+mod profile;
+mod store;
+
+use std::collections::HashSet;
+
+use anyhow::{anyhow, Context, Result};
+use chrono::NaiveDate;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+
+use igpsport::Igp;
+use intervals::CalendarWorkout;
+use store::{Settings, ICU_API_KEY, IGP_PASSWORD};
+
+/// intervals.icu sport types iGPSPORT custom workouts can represent (bike only).
+const CYCLING_TYPES: &[&str] = &[
+    "Ride",
+    "MountainBikeRide",
+    "GravelRide",
+    "VirtualRide",
+    "EBikeRide",
+    "EMountainBikeRide",
+    "TrackRide",
+    "Cyclocross",
+    "Handcycle",
+    "Velomobile",
+];
+
+fn err(e: anyhow::Error) -> String {
+    format!("{e:#}")
+}
+
+fn log(app: &AppHandle, msg: impl Into<String>) {
+    let _ = app.emit("log", msg.into());
+}
+
+// ---------------------------------------------------------------- settings
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsView {
+    igp_user: String,
+    has_password: bool,
+    has_api_key: bool,
+}
+
+#[tauri::command]
+fn get_settings(app: AppHandle) -> Result<SettingsView, String> {
+    (|| -> Result<SettingsView> {
+        let s = store::load(&app)?;
+        Ok(SettingsView {
+            igp_user: s.igp_user,
+            has_password: store::get_secret(IGP_PASSWORD)?.is_some(),
+            has_api_key: store::get_secret(ICU_API_KEY)?.is_some(),
+        })
+    })()
+    .map_err(err)
+}
+
+/// Empty/absent password or API key means "keep the stored one".
+#[tauri::command]
+fn save_settings(
+    app: AppHandle,
+    igp_user: String,
+    igp_password: Option<String>,
+    api_key: Option<String>,
+) -> Result<(), String> {
+    (|| -> Result<()> {
+        let mut s = store::load(&app)?;
+        s.igp_user = igp_user.trim().to_string();
+        store::save(&app, &s)?;
+        if let Some(p) = igp_password.filter(|p| !p.is_empty()) {
+            store::set_secret(IGP_PASSWORD, &p)?;
+        }
+        if let Some(k) = api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
+            store::set_secret(ICU_API_KEY, &k)?;
+        }
+        Ok(())
+    })()
+    .map_err(err)
+}
+
+#[tauri::command]
+fn forget_credentials() -> Result<(), String> {
+    store::delete_secret(IGP_PASSWORD)
+        .and_then(|_| store::delete_secret(ICU_API_KEY))
+        .map_err(err)
+}
+
+// ---------------------------------------------------------------- workouts
+
+struct Ctx {
+    settings: Settings,
+    igp: Igp,
+    live_ids: HashSet<i64>,
+    calendar: Vec<CalendarWorkout>,
+    /// Planned events intervals.icu has paired with a ride you did.
+    completed: HashSet<i64>,
+    /// Your local date: workouts before it are history and never sent.
+    today: String,
+}
+
+fn parse_date(s: &str) -> Result<NaiveDate> {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").with_context(|| format!("bad date {s:?}"))
+}
+
+async fn prepare(app: &AppHandle, oldest: &str, newest: &str) -> Result<Ctx> {
+    let (oldest, newest) = (parse_date(oldest)?, parse_date(newest)?);
+    if newest < oldest {
+        return Err(anyhow!("'To' date is before 'From' date"));
+    }
+    let settings = store::load(app)?;
+    if settings.igp_user.is_empty() {
+        return Err(anyhow!("Set your iGPSPORT login in Settings first"));
+    }
+    let password = store::get_secret(IGP_PASSWORD)?
+        .ok_or_else(|| anyhow!("Set your iGPSPORT password in Settings first"))?;
+    let api_key = store::get_secret(ICU_API_KEY)?
+        .ok_or_else(|| anyhow!("Set your intervals.icu API key in Settings first"))?;
+
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("igsync/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?;
+
+    log(app, "Logging in to iGPSPORT…");
+    let igp = Igp::login(client.clone(), &settings.igp_user, &password).await?;
+    let live_ids = igp.custom_workout_ids().await?;
+    log(app, format!("{} custom workouts on iGPSPORT.", live_ids.len()));
+
+    log(app, format!("Fetching planned workouts {oldest} … {newest} from intervals.icu…"));
+    let mut calendar = intervals::fetch_calendar_workouts(&client, &api_key, oldest, newest).await?;
+
+    // Workouts you've already ridden: intervals.icu pairs the activity with the plan.
+    let completed = intervals::fetch_completed_event_ids(&client, &api_key, oldest, newest).await?;
+    calendar.sort_by(|a, b| a.start_date.cmp(&b.start_date));
+    let done = calendar.iter().filter(|w| completed.contains(&w.event_id)).count();
+    log(app, format!("{} planned workouts, {done} already done.", calendar.len()));
+
+    let today = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
+    Ok(Ctx { settings, igp, live_ids, calendar, completed, today })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlannedRow {
+    event_id: i64,
+    date: String,
+    name: String,
+    activity_type: String,
+    /// "new" | "on_igpsport" | "changed" | "unsupported" | "no_steps" | "completed" | "missed"
+    status: &'static str,
+    duration_secs: f64,
+    load: Option<f64>,
+    profile: Vec<profile::Seg>,
+    /// Full intervals.icu description: the step lines plus the coach's notes.
+    description: String,
+    /// intervals.icu `workout_doc.steps` as-is (with `_power` watts), for the detail view.
+    steps: serde_json::Value,
+    ftp: Option<f64>,
+}
+
+/// Per-workout upload state for the UI: "uploading" | "done" | "failed".
+fn progress(app: &AppHandle, event_id: i64, state: &str) {
+    let _ = app.emit("progress", serde_json::json!({ "eventId": event_id, "state": state }));
+}
+
+fn status_of(ctx: &Ctx, w: &CalendarWorkout) -> &'static str {
+    if ctx.completed.contains(&w.event_id) {
+        return "completed";
+    }
+    if w.start_date < ctx.today {
+        return "missed";
+    }
+    if !CYCLING_TYPES.contains(&w.activity_type.as_str()) {
+        return "unsupported";
+    }
+    if convert::icu_workout_to_igps(&w.name, &w.description, &w.workout_doc, None).is_none() {
+        return "no_steps";
+    }
+    let key = w.event_id.to_string();
+    match ctx.settings.uploaded.get(&key) {
+        Some(id) if ctx.live_ids.contains(id) => {
+            // Sent before fingerprints existed: nothing to compare, assume it's current.
+            match ctx.settings.sent.get(&key) {
+                Some(h) if *h != fingerprint(w) => "changed",
+                _ => "on_igpsport",
+            }
+        }
+        _ => "new",
+    }
+}
+
+/// Stable fingerprint of what we send for a workout: name, description and the resolved
+/// `workout_doc` (its `_power` watts follow FTP, so an FTP change counts as a change too).
+/// FNV-1a over canonical JSON (serde_json sorts keys); std's hasher isn't stable across releases.
+fn fingerprint(w: &CalendarWorkout) -> String {
+    let text = serde_json::json!([w.name, w.description, w.workout_doc]).to_string();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+#[tauri::command]
+async fn preview(app: AppHandle, oldest: String, newest: String) -> Result<Vec<PlannedRow>, String> {
+    let ctx = prepare(&app, &oldest, &newest).await.map_err(err)?;
+    Ok(ctx
+        .calendar
+        .iter()
+        .map(|w| {
+            let segs = profile::profile(&w.workout_doc);
+            PlannedRow {
+                event_id: w.event_id,
+                date: w.start_date.clone(),
+                name: w.name.clone(),
+                activity_type: w.activity_type.clone(),
+                status: status_of(&ctx, w),
+                duration_secs: profile::duration(&w.workout_doc, &segs),
+                load: w.load,
+                profile: segs,
+                description: w.description.clone(),
+                steps: w.workout_doc.get("steps").cloned().unwrap_or_default(),
+                ftp: w.workout_doc.get("ftp").and_then(serde_json::Value::as_f64),
+            }
+        })
+        .collect())
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct UploadSummary {
+    uploaded: u32,
+    updated: u32,
+    skipped: u32,
+    failed: u32,
+}
+
+/// Upload planned workouts in the range. `event_ids` limits it to a selection. Workouts
+/// edited since they were sent are updated in place; `force` re-sends unchanged ones too.
+#[tauri::command]
+async fn upload(
+    app: AppHandle,
+    oldest: String,
+    newest: String,
+    event_ids: Option<Vec<i64>>,
+    force: bool,
+) -> Result<UploadSummary, String> {
+    run_upload(&app, &oldest, &newest, event_ids, force).await.map_err(err)
+}
+
+async fn run_upload(
+    app: &AppHandle,
+    oldest: &str,
+    newest: &str,
+    event_ids: Option<Vec<i64>>,
+    force: bool,
+) -> Result<UploadSummary> {
+    let mut ctx = prepare(app, oldest, newest).await?;
+    let mut sum = UploadSummary::default();
+    let selected: Option<HashSet<i64>> = event_ids.map(|v| v.into_iter().collect());
+
+    let calendar = std::mem::take(&mut ctx.calendar);
+    for w in &calendar {
+        if selected.as_ref().is_some_and(|sel| !sel.contains(&w.event_id)) {
+            continue;
+        }
+        let key = w.event_id.to_string();
+        let label = format!("{} {}", w.start_date, w.name);
+
+        // History stays off the bike: done, or a day that has passed.
+        if ctx.completed.contains(&w.event_id) || w.start_date < ctx.today {
+            if selected.is_some() {
+                log(app, format!("↷ {label} — skipped, it's in the past"));
+                sum.skipped += 1;
+            }
+            continue;
+        }
+
+        if !CYCLING_TYPES.contains(&w.activity_type.as_str()) {
+            log(app, format!("↷ {label} — skipped, {} is not a bike workout", w.activity_type));
+            sum.skipped += 1;
+            continue;
+        }
+
+        let stored = ctx.settings.uploaded.get(&key).copied();
+        let on_igp = stored.is_some_and(|id| ctx.live_ids.contains(&id));
+        let print = fingerprint(w);
+        let changed = ctx.settings.sent.get(&key).is_some_and(|h| *h != print);
+        if on_igp && !changed && !force {
+            log(app, format!("↷ {label} — already on iGPSPORT"));
+            sum.skipped += 1;
+            continue;
+        }
+
+        let update_id = if on_igp { stored } else { None };
+        let Some(body) = convert::icu_workout_to_igps(&w.name, &w.description, &w.workout_doc, update_id)
+        else {
+            log(app, format!("⚠ {label} — no structured steps (add steps in intervals.icu)"));
+            sum.skipped += 1;
+            continue;
+        };
+
+        log(app, format!("Uploading {label}…"));
+        progress(app, w.event_id, "uploading");
+        let res = ctx.igp.upload_workout(&body).await;
+        progress(app, w.event_id, if matches!(res, Ok(Some(_))) { "done" } else { "failed" });
+        match res {
+            Ok(Some(id)) => {
+                if update_id.is_some() {
+                    sum.updated += 1;
+                    log(app, format!("✓ {label} — updated (workoutId {id})"));
+                } else {
+                    sum.uploaded += 1;
+                    log(app, format!("✓ {label} — uploaded (workoutId {id})"));
+                }
+                ctx.live_ids.insert(id);
+                ctx.settings.uploaded.insert(key.clone(), id);
+                ctx.settings.sent.insert(key, print);
+                // Checkpoint after each success so a later failure can't cause duplicates.
+                store::save(app, &ctx.settings)?;
+                verify(app, &ctx.igp, id, &body, &label).await;
+            }
+            Ok(None) => {
+                sum.failed += 1;
+                log(app, format!("✗ {label} — iGPSPORT rejected the workout"));
+            }
+            Err(e) => {
+                sum.failed += 1;
+                log(app, format!("✗ {label} — {e:#}"));
+            }
+        }
+    }
+
+    // Forget mappings for workouts you deleted on iGPSPORT, so they can be re-sent.
+    let live = &ctx.live_ids;
+    let before = ctx.settings.uploaded.len();
+    ctx.settings.uploaded.retain(|_, id| live.contains(id));
+    let uploaded = &ctx.settings.uploaded;
+    ctx.settings.sent.retain(|k, _| uploaded.contains_key(k));
+    if ctx.settings.uploaded.len() != before {
+        store::save(app, &ctx.settings)?;
+    }
+
+    log(
+        app,
+        format!(
+            "Done: {} uploaded, {} updated, {} skipped, {} failed.",
+            sum.uploaded, sum.updated, sum.skipped, sum.failed
+        ),
+    );
+    Ok(sum)
+}
+
+/// Read the workout back and check iGPSPORT kept every step and both targets.
+async fn verify(app: &AppHandle, igp: &Igp, id: i64, sent: &serde_json::Value, label: &str) {
+    let want = convert::counts(&sent["data"]["structure"]);
+    let stored = match igp.workout_detail(id).await {
+        Ok(Some(d)) => d,
+        Ok(None) | Err(_) => {
+            log(app, format!("  ? {label} — couldn't read it back to verify"));
+            return;
+        }
+    };
+    let structure = stored.get("structure").or_else(|| stored.pointer("/data/structure"));
+    let Some(structure) = structure else {
+        log(app, format!("  ? {label} — read-back had no step list to compare"));
+        return;
+    };
+    let got = convert::counts(structure);
+    if got == want {
+        log(
+            app,
+            format!(
+                "  ✓ verified on iGPSPORT: {} steps, {} with power/HR, {} with cadence",
+                got.steps, got.main, got.second
+            ),
+        );
+    } else {
+        log(
+            app,
+            format!(
+                "  ⚠ {label} — iGPSPORT stored {} steps / {} power-HR / {} cadence, sent {} / {} / {}",
+                got.steps, got.main, got.second, want.steps, want.main, want.second
+            ),
+        );
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            save_settings,
+            forget_credentials,
+            preview,
+            upload
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running igsync");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn workout(name: &str, watts: i64) -> CalendarWorkout {
+        CalendarWorkout {
+            event_id: 1,
+            name: name.into(),
+            description: "notes".into(),
+            activity_type: "Ride".into(),
+            workout_doc: serde_json::json!({ "steps": [{ "duration": 600, "_power": { "value": watts } }] }),
+            start_date: "2026-12-06".into(),
+            load: None,
+        }
+    }
+
+    #[test]
+    fn fingerprint_is_stable_and_tracks_edits() {
+        let a = workout("Tempo", 200);
+        assert_eq!(fingerprint(&a), fingerprint(&workout("Tempo", 200)));
+        assert_eq!(fingerprint(&a).len(), 16);
+        assert_ne!(fingerprint(&a), fingerprint(&workout("Tempo 2", 200)), "renamed");
+        assert_ne!(fingerprint(&a), fingerprint(&workout("Tempo", 210)), "FTP / watts changed");
+        // Moving it to another day isn't a change: iGPSPORT workouts have no date.
+        let mut moved = workout("Tempo", 200);
+        moved.start_date = "2026-12-08".into();
+        assert_eq!(fingerprint(&a), fingerprint(&moved));
+    }
+}
