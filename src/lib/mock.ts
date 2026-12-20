@@ -1,6 +1,7 @@
 // Fake backend for previewing the UI in a plain browser (`npm run ui`). Never used inside Tauri.
 import type { Transport } from "./api";
 import { iso } from "./format";
+import { defaults, type Candidate, type Preferences } from "./types";
 import type { PlannedRow, Range, Seg, Step, UploadArgs } from "./types";
 
 export function mockTransport(): Transport {
@@ -14,6 +15,11 @@ export function mockTransport(): Transport {
   };
   const ss = (secs: number, from: number, to = from): Seg => ({ secs, from, to });
   const FTP = 275;
+  let preferences = { ...defaults };
+  let uploads = [
+    { id: "51", event: "31", title: "Endurance", date: day(-10), completed: true },
+    { id: "52", event: "32", title: "Recovery spin", date: day(-21), completed: false },
+  ];
   const w = (pct: number) => Math.round((pct * FTP) / 100);
   const st = (duration: number, a: number, b: number | null, extra: Partial<Step> = {}): Step => ({
     duration,
@@ -77,7 +83,15 @@ export function mockTransport(): Transport {
     },
     invoke: async <T>(cmd: string, args?: Record<string, unknown>) => {
       await wait(400);
-      if (cmd === "get_settings") return { igpUser: "rider@example.com", hasPassword: true, hasApiKey: true } as T;
+      if (cmd === "get_settings") return { igpUser: "rider@example.com", hasPassword: true, hasApiKey: true, preferences } as T;
+      if (cmd === "save_preferences") preferences = args?.preferences as Preferences;
+      if (cmd === "review_cleanup") return uploads.filter(r =>
+        r.date <= day(-preferences.days) && (r.completed ? preferences.completed : preferences.missed)) as T;
+      if (cmd === "remove_workouts") {
+        const selected = args?.selected as Candidate[];
+        uploads = uploads.filter(r => !selected.some(s => s.id === r.id));
+        return selected.length as T;
+      }
       if (cmd === "preview") {
         const { oldest, newest } = args as unknown as Range;
         return data.filter((r) => r.date >= oldest && r.date <= newest).map((r) => structuredClone(r)) as T;

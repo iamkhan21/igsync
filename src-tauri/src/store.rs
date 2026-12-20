@@ -19,10 +19,13 @@ pub const ICU_API_KEY: &str = "intervals-api-key";
 #[serde(default)]
 pub struct Settings {
     pub igp_user: String,
+    pub preferences: crate::preferences::Preferences,
     /// intervals.icu event id → iGPSPORT workoutId, so re-runs skip what's already there.
     pub uploaded: BTreeMap<String, i64>,
     /// intervals.icu event id → fingerprint of the workout as last sent, to spot edits since.
     pub sent: BTreeMap<String, String>,
+    /// Fingerprint of the detail read back from iGPSPORT after sending.
+    pub verified: BTreeMap<String, String>,
 }
 
 fn settings_path(app: &AppHandle) -> Result<PathBuf> {

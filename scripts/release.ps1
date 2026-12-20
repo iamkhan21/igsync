@@ -21,8 +21,10 @@ $file = Join-Path $bundle $name
 if (!(Test-Path $file)) { throw 'Missing installer' }
 $sig = (Get-Content "$file.sig" -Raw).Trim()
 if (!$sig) { throw 'Missing signature' }
+$notes = if (Test-Path RELEASE_NOTES.md) { Get-Content RELEASE_NOTES.md -Raw } else { '' }
 @{
     version = $version
+    notes = $notes
     platforms = @{
         'windows-x86_64' = @{
             signature = $sig

@@ -36,8 +36,10 @@ async fn latest(app: &AppHandle) -> Result<Option<Update>, String> {
 }
 
 #[tauri::command]
-pub async fn check_update(app: AppHandle) -> Result<Option<String>, String> {
-    Ok(latest(&app).await?.map(|u| u.version))
+pub async fn check_update(app: AppHandle) -> Result<Option<serde_json::Value>, String> {
+    Ok(latest(&app)
+        .await?
+        .map(|u| serde_json::json!({ "version": u.version, "notes": u.body })))
 }
 
 #[tauri::command]

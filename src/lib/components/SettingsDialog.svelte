@@ -6,6 +6,8 @@
   import { Label } from "$lib/components/ui/label";
   import Lock from "@lucide/svelte/icons/lock";
   import { app } from "$lib/state.svelte";
+  import WorkoutSettings from "./WorkoutSettings.svelte";
+  let workouts = $state(false);
 
   let igpUser = $state("");
   let igpPassword = $state("");
@@ -22,6 +24,7 @@
   $effect(() => {
     igpPassword = apiKey = error = "";
     if (app.settingsOpen) {
+      workouts = false;
       igpUser = app.settings.igpUser;
     }
   });
@@ -41,10 +44,19 @@
 </script>
 
 <Dialog.Root bind:open={app.settingsOpen}>
-  <Dialog.Content class="gap-0 p-0 sm:max-w-120">
+  <Dialog.Content class="max-h-[92vh] gap-0 overflow-y-auto p-0 sm:max-w-120">
     <Dialog.Header class="px-5 pt-4.5 pb-1">
-      <Dialog.Title class="text-base">Accounts</Dialog.Title>
+      <Dialog.Title class="text-base">Settings</Dialog.Title>
+      {#if app.configured}
+        <div class="mt-2 flex gap-1 rounded-lg bg-muted p-1">
+          <Button class="flex-1" size="sm" variant={!workouts ? "outline" : "ghost"} aria-pressed={!workouts} disabled={app.cleaning} onclick={() => workouts = false}>Accounts</Button>
+          <Button class="flex-1" size="sm" variant={workouts ? "outline" : "ghost"} aria-pressed={workouts} disabled={saving} onclick={() => workouts = true}>Workouts</Button>
+        </div>
+      {/if}
     </Dialog.Header>
+    {#if workouts && app.configured}
+      <WorkoutSettings />
+    {:else}
     <form class="flex flex-col gap-4.5 px-5 pt-2 pb-5" autocomplete="off" onsubmit={save}>
       {#if error}<p role="alert" class="text-sm text-destructive">{error}</p>{/if}
       <fieldset class="flex flex-col gap-2.5">
@@ -80,6 +92,7 @@
         <Button type="submit" size="lg" disabled={saving || app.busy}>Save</Button>
       </div>
     </form>
+    {/if}
   </Dialog.Content>
 </Dialog.Root>
 

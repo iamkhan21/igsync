@@ -4,7 +4,27 @@
 export type Status = "new" | "changed" | "on_igpsport" | "no_steps" | "unsupported" | "completed" | "missed";
 export type LiveState = "uploading" | "done" | "failed";
 
+export interface Preferences {
+  naming: "original" | "date" | "weekday" | "dateWeekday" | "duration" | "dateDuration";
+  days: number;
+  completed: boolean;
+  missed: boolean;
+  automatic: boolean;
+}
+
+export const defaults: Preferences = { naming: "original", days: 7, completed: true, missed: true, automatic: false };
+
+export interface Candidate {
+  revision: string;
+  event: string;
+  id: string;
+  title: string;
+  date: string;
+  completed: boolean;
+}
+
 export interface SettingsView {
+  preferences: Preferences;
   igpUser: string;
   hasPassword: boolean;
   hasApiKey: boolean;

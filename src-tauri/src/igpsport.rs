@@ -68,28 +68,27 @@ impl Igp {
                 .json()
                 .await?;
             if body.get("code").and_then(Value::as_i64) != Some(0) {
-                break;
+                bail!("iGPSPORT rejected the workout list request");
             }
             let items = body
                 .get("data")
                 .and_then(|d| d.get("items"))
                 .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+                .context("Missing iGPSPORT workout list")?;
             if items.is_empty() {
                 break;
             }
-            for item in &items {
+            let before = ids.len();
+            for item in items {
                 let id = ["workoutId", "id", "workout_id"]
                     .iter()
                     .find_map(|k| item.get(*k).and_then(as_i64));
-                if let Some(id) = id {
-                    ids.insert(id);
-                }
+                ids.insert(id.context("Missing iGPSPORT workout ID")?);
             }
             if items.len() < PAGE_SIZE {
                 break;
             }
+            anyhow::ensure!(ids.len() > before, "Repeated workout list page");
             page += 1;
         }
         Ok(ids)
@@ -112,6 +111,19 @@ impl Igp {
             return Ok(None);
         }
         Ok(body.get("data").cloned())
+    }
+
+    pub async fn delete_custom_workout(&self, id: i64) -> Result<()> {
+        anyhow::ensure!(id > 0, "Invalid workout ID");
+        let response = self.client.post(format!("{MOBILE_API}/WorkOut/CustomWorkoutDel"))
+            .bearer_auth(&self.token)
+            .json(&json!({ "id": id }))
+            .send().await?;
+        anyhow::ensure!(response.status().is_success(), "Workout removal failed");
+        let result: Value = response.json().await?;
+        anyhow::ensure!(result["code"] == 0 && result["data"] == true,
+            "iGPSPORT did not confirm removal");
+        Ok(())
     }
 
     /// Create (or update, when body.data.id is set) a custom workout. Returns its id.

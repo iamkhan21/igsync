@@ -16,6 +16,14 @@ iGPSPORT receives the converted workout, including its title, description,
 step names, durations and targets. Check free-text notes for private details.
 Sending an update can replace the corresponding custom workout.
 
+## Workout cleanup
+
+When you review uploads or enable startup cleanup, igsync reads up to 90 days
+of plans and activity matches and checks custom workout details on iGPSPORT.
+It stores your preferences and fingerprints of verified workout details in
+the local settings file. Only selected manual removals or enabled automatic
+cleanup send deletion requests to iGPSPORT.
+
 ## Updates
 
 Release builds contact GitHub at startup and on manual checks to read release

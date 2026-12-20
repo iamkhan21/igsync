@@ -1,6 +1,7 @@
 // App state and actions. Components read from `app` and call its methods; nothing else talks to the backend.
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { api } from "./api";
+import { defaults, type Preferences, type Candidate } from "./types";
 import { days, week, type Day } from "./format";
 import { cachedWeek, queryClient, weekKey, weekQuery } from "./queries";
 import type { LiveState, PlannedRow, Range, SaveSettingsArgs, SettingsView } from "./types";
@@ -17,7 +18,7 @@ const AHEAD = (r: PlannedRow) => r.status !== "unsupported" && r.status !== "com
 const PENDING = (r: PlannedRow) => r.status === "new" || r.status === "changed";
 
 class AppState {
-  settings = $state<SettingsView>({ igpUser: "", hasPassword: false, hasApiKey: false });
+  settings = $state<SettingsView>({ igpUser: "", hasPassword: false, hasApiKey: false, preferences: { ...defaults } });
   /** The shown week's workouts, straight from the query cache (never mutated in place). */
   rows = $state.raw<PlannedRow[]>([]);
   /** Workouts you chose not to send this time (from the detail view). Reset on reload. */
@@ -28,7 +29,8 @@ class AppState {
   sending = $state(false);
   /** Loading or sending: actions that change data wait. */
   installing = $state(false);
-  busy = $derived(this.loading || this.sending || this.installing);
+  cleaning = $state(false);
+  busy = $derived(this.loading || this.sending || this.installing || this.cleaning);
   /** Bumped by every load, so an answer for a week you've switched away from is dropped. */
   private loadSeq = 0;
   loadError = $state<string | null>(null);
@@ -93,8 +95,22 @@ class AppState {
     setInterval(() => (this.now = Date.now()), 30_000);
     try {
       await this.loadSettings();
-      if (this.configured) this.load();
-      else this.settingsOpen = true;
+      if (!this.configured) {
+        this.settingsOpen = true;
+        return;
+      }
+      await this.load();
+      if (this.settings.preferences.automatic && !this.busy && !this.loadError) {
+        this.cleaning = true;
+        try {
+          const count = await api.startupCleanup();
+          if (count) this.addLog(`Cleanup removed ${count} from iGPSPORT.`);
+        } catch (error) {
+          this.addLog(`Cleanup stopped. ${error}`);
+        } finally {
+          this.cleaning = false;
+        }
+      }
     } catch (e) {
       this.addLog(`Error: ${e}`);
     }
@@ -110,7 +126,7 @@ class AppState {
    * intervals.icu and iGPSPORT again (the footer's refresh button).
    */
   async load(force = false) {
-    if (!this.configured || this.sending || this.installing) return;
+    if (!this.configured || this.sending || this.installing || this.cleaning) return;
     const seq = ++this.loadSeq;
     const w = week(this.weekOffset);
     const range = { oldest: w.oldest, newest: w.newest };
@@ -159,7 +175,7 @@ class AppState {
 
   /** Switching weeks is always allowed, even mid-load: the newest request wins. */
   showWeek(offset: 0 | 1) {
-    if (offset === this.weekOffset || this.sending) return;
+    if (offset === this.weekOffset || this.sending || this.cleaning || this.installing) return;
     this.weekOffset = offset;
     this.load();
   }
@@ -214,7 +230,35 @@ class AppState {
     this.health = { icu: "unknown", igp: "unknown" };
     this.skipped.clear();
     queryClient.clear();
-    this.settings = { igpUser: "", hasPassword: false, hasApiKey: false };
+    this.settings = { igpUser: "", hasPassword: false, hasApiKey: false, preferences: { ...defaults } };
+  }
+
+  async savePreferences(preferences: Preferences) {
+    const renamed = preferences.naming !== this.settings.preferences.naming;
+    await api.savePreferences(preferences);
+    this.settings.preferences = { ...preferences };
+    if (renamed) {
+      queryClient.clear();
+      await this.load(true);
+    }
+  }
+
+  async cleanup<T>(operation: () => Promise<T>) {
+    if (this.busy) throw new Error("Please wait for the current operation.");
+    this.cleaning = true;
+    try {
+      return await operation();
+    } finally {
+      this.cleaning = false;
+    }
+  }
+
+  reviewCleanup() {
+    return this.cleanup(() => api.reviewCleanup());
+  }
+
+  removeWorkouts(rows: Candidate[]) {
+    return this.cleanup(() => api.removeWorkouts(rows));
   }
 
   async saveSettings(args: SaveSettingsArgs) {

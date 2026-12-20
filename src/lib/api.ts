@@ -2,6 +2,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { mockTransport } from "./mock";
 import type {
+  Candidate,
+  Preferences,
   PlannedRow,
   Progress,
   Range,
@@ -22,6 +24,10 @@ const t: Transport = isTauri()
   : mockTransport();
 
 export const api = {
+  savePreferences: (preferences: Preferences) => t.invoke<void>("save_preferences", { preferences }),
+  reviewCleanup: () => t.invoke<Candidate[]>("review_cleanup"),
+  removeWorkouts: (selected: Candidate[]) => t.invoke<number>("remove_workouts", { selected }),
+  startupCleanup: () => t.invoke<number>("startup_cleanup"),
   getSettings: () => t.invoke<SettingsView>("get_settings"),
   saveSettings: (args: SaveSettingsArgs) => t.invoke<void>("save_settings", { ...args }),
   forgetCredentials: () => t.invoke<void>("forget_credentials"),

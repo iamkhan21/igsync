@@ -39,7 +39,7 @@ pub async fn fetch_completed_event_ids(
                 .filter_map(|a| a.get("paired_event_id").and_then(Value::as_i64))
                 .collect()
         })
-        .unwrap_or_default())
+        .context("Invalid intervals.icu activity list")?)
 }
 
 pub struct CalendarWorkout {

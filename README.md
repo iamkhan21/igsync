@@ -32,6 +32,26 @@ The iGPSPORT API calls and the workout conversion are ported from
 [intervalssync](https://github.com/iamkhan21/intervalssync) ([MIT notice](THIRD_PARTY_NOTICES.md)), with the
 Python code rewritten in Rust.
 
+## Workout names and cleanup
+
+Open **Settings → Workouts** to preview six naming formats. The default keeps
+the original title. For example, **Date + name + duration** produces
+**23 Dec · Sweet Spot · 1h 30m**. Saving a format can mark upcoming uploads
+as **Changed**. Use **Send update** to apply the name on iGPSPORT.
+
+**Review old uploads** lists matching completed or missed plans from the last
+90 days. Save your filters first, then select individual custom workouts and
+confirm removal. The default delay is seven days after the scheduled date.
+With no delay, completed plans are eligible on the day of the ride and
+missed plans become eligible the next day.
+
+**Remove automatically on startup** is off by default. If enabled, igsync
+checks once after the first successful week load on startup. It only removes
+uploads with a matching verification fingerprint from iGPSPORT. Older uploads
+without this extra check require manual review. Plans missing from the calendar
+or with changed contents are skipped. Cleanup never targets recorded rides
+or Intervals.icu events. Removal is permanent.
+
 ## Updates
 
 [Download the latest Windows release](https://github.com/iamkhan21/igsync/releases/latest)

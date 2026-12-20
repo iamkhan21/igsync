@@ -6,7 +6,7 @@
   import { onMount } from "svelte";
   import * as AlertDialog from "$lib/components/ui/alert-dialog";
 
-  let next = $state<string | null>(null);
+  let next = $state<{version: string; notes?: string} | null>(null);
   let checking = $state(false);
   let confirm = $state(false);
   let message = $state("");
@@ -15,7 +15,7 @@
     checking = true;
     message = "";
     try {
-      next = await invoke<string | null>("check_update");
+      next = await invoke("check_update");
       if (manual && !next) message = "Up to date";
     } catch (error) {
       if (manual) message = String(error);
@@ -29,7 +29,7 @@
     app.installing = true;
     message = "Downloading and verifying update…";
     try {
-      await invoke("install_update", { version: next });
+      await invoke("install_update", { version: next.version });
       message = "Installer started";
     } catch (error) {
       message = String(error);
@@ -53,7 +53,7 @@
   {#if isTauri() && !app.installing}
     <Button variant={next ? "default" : "ghost"} size="sm" disabled={checking || (!!next && app.busy)}
       onclick={() => next ? (confirm = true) : check(true)}>
-      {next ? `Update to ${next}` : checking ? "Checking…" : "Check for updates"}
+      {next ? `Update to ${next.version}` : checking ? "Checking…" : "Check for updates"}
     </Button>
   {/if}
   <Button disabled={app.installing} variant="outline" size="icon-lg" class="text-muted-foreground" title="Settings" aria-label="Settings" onclick={() => (app.settingsOpen = true)}>
@@ -64,9 +64,21 @@
 <AlertDialog.Root bind:open={confirm}>
   <AlertDialog.Content>
     <AlertDialog.Header>
-      <AlertDialog.Title>Install igsync {next}?</AlertDialog.Title>
+      <AlertDialog.Title>Install igsync {next?.version}?</AlertDialog.Title>
       <AlertDialog.Description>igsync will download and verify the update, then close to run the Windows installer.</AlertDialog.Description>
     </AlertDialog.Header>
+    {#if next?.notes}
+      <section class="max-h-[40vh] overflow-auto rounded-lg bg-muted p-3 text-sm">
+        <h3 class="font-semibold">What's new</h3>
+        {#each next.notes.split(/\r?\n/) as line}
+          {#if line.startsWith("### ")}
+            <h4 class="mt-3 mb-1 font-medium">{line.slice(4)}</h4>
+          {:else if line.trim() && !line.startsWith("## ")}
+            <p class="mb-1 break-words text-muted-foreground">{line.replace(/^- /, "• ")}</p>
+          {/if}
+        {/each}
+      </section>
+    {/if}
     <AlertDialog.Footer>
       <AlertDialog.Cancel>Later</AlertDialog.Cancel>
       <AlertDialog.Action disabled={app.busy} onclick={install}>Install update</AlertDialog.Action>

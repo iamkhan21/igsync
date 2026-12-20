@@ -1,3 +1,6 @@
+mod cleanup;
+mod preferences;
+use preferences::{Naming, Preferences};
 mod convert;
 mod igpsport;
 mod intervals;
@@ -55,6 +58,7 @@ struct SettingsView {
     igp_user: String,
     has_password: bool,
     has_api_key: bool,
+    preferences: Preferences,
 }
 
 #[tauri::command]
@@ -64,6 +68,7 @@ fn get_settings(app: AppHandle) -> Result<SettingsView, String> {
         let s = store::load(&app)?;
         Ok(SettingsView {
             igp_user: s.igp_user,
+            preferences: s.preferences,
             has_password: store::get_secret(IGP_PASSWORD)?.is_some(),
             has_api_key: store::get_secret(ICU_API_KEY)?.is_some(),
         })
@@ -106,6 +111,8 @@ fn save_settings(
         if changed || (key.is_some() && store::get_secret(ICU_API_KEY)?.as_deref() != key) {
             s.uploaded.clear();
             s.sent.clear();
+            s.verified.clear();
+            s.preferences.automatic = false;
         }
         store::save(&app, &s)?;
         if let Some(p) = password {
@@ -117,6 +124,16 @@ fn save_settings(
         Ok(())
     })()
     .map_err(err)
+}
+
+#[tauri::command]
+fn save_preferences(app: AppHandle, preferences: Preferences) -> Result<(), String> {
+    let _guard = EXCLUSIVE.try_lock().map_err(|_| "Another operation is in progress")?;
+    let _account = account_guard().map_err(err)?;
+    preferences.validate().map_err(err)?;
+    let mut settings = store::load(&app).map_err(err)?;
+    settings.preferences = preferences;
+    store::save(&app, &settings).map_err(err)
 }
 
 fn clear_secrets() -> Result<()> {
@@ -237,7 +254,8 @@ fn status_of(ctx: &Ctx, w: &CalendarWorkout) -> &'static str {
         Some(id) if ctx.live_ids.contains(id) => {
             // Sent before fingerprints existed: nothing to compare, assume it's current.
             match ctx.settings.sent.get(&key) {
-                Some(h) if *h != fingerprint(w) => "changed",
+                Some(h) if *h != named_fingerprint(w, ctx.settings.preferences.naming) => "changed",
+                None if ctx.settings.preferences.naming != Naming::Original => "changed",
                 _ => "on_igpsport",
             }
         }
@@ -248,8 +266,18 @@ fn status_of(ctx: &Ctx, w: &CalendarWorkout) -> &'static str {
 /// Stable fingerprint of what we send for a workout: name, description and the resolved
 /// `workout_doc` (its `_power` watts follow FTP, so an FTP change counts as a change too).
 /// FNV-1a over canonical JSON (serde_json sorts keys); std's hasher isn't stable across releases.
+#[cfg(test)]
 fn fingerprint(w: &CalendarWorkout) -> String {
-    let text = serde_json::json!([w.name, w.description, w.workout_doc]).to_string();
+    named_fingerprint(w, Naming::Original)
+}
+
+fn named_fingerprint(w: &CalendarWorkout, naming: Naming) -> String {
+    let title = if naming == Naming::Original { w.name.clone() } else { naming.title(w) };
+    let text = serde_json::json!([title, w.description, w.workout_doc]).to_string();
+    fingerprint_text(&text)
+}
+
+fn fingerprint_text(text: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in text.bytes() {
         h ^= u64::from(b);
@@ -342,8 +370,9 @@ async fn run_upload(
 
         let stored = ctx.settings.uploaded.get(&key).copied();
         let on_igp = stored.is_some_and(|id| ctx.live_ids.contains(&id));
-        let print = fingerprint(w);
-        let changed = ctx.settings.sent.get(&key).is_some_and(|h| *h != print);
+        let naming = ctx.settings.preferences.naming;
+        let print = named_fingerprint(w, naming);
+        let changed = ctx.settings.sent.get(&key).map_or(naming != Naming::Original, |h| *h != print);
         if on_igp && !changed && !force {
             log(app, format!("↷ {label} — already on iGPSPORT"));
             sum.skipped += 1;
@@ -351,7 +380,7 @@ async fn run_upload(
         }
 
         let update_id = if on_igp { stored } else { None };
-        let Some(body) = convert::icu_workout_to_igps(&w.name, &w.description, &w.workout_doc, update_id)
+        let Some(body) = convert::icu_workout_to_igps(&naming.title(w), &w.description, &w.workout_doc, update_id)
         else {
             log(app, format!("⚠ {label} — no structured steps (add steps in intervals.icu)"));
             sum.skipped += 1;
@@ -373,10 +402,14 @@ async fn run_upload(
                 }
                 ctx.live_ids.insert(id);
                 ctx.settings.uploaded.insert(key.clone(), id);
-                ctx.settings.sent.insert(key, print);
+                ctx.settings.sent.insert(key.clone(), print);
+                ctx.settings.verified.remove(&key);
                 // Checkpoint after each success so a later failure can't cause duplicates.
                 store::save(app, &ctx.settings)?;
-                verify(app, &ctx.igp, id, &body, &label).await;
+                if let Some(snapshot) = verify(app, &ctx.igp, id, &body, &label).await {
+                    ctx.settings.verified.insert(key, snapshot);
+                    store::save(app, &ctx.settings)?;
+                }
             }
             Ok(None) => {
                 sum.failed += 1;
@@ -395,6 +428,7 @@ async fn run_upload(
     ctx.settings.uploaded.retain(|_, id| live.contains(id));
     let uploaded = &ctx.settings.uploaded;
     ctx.settings.sent.retain(|k, _| uploaded.contains_key(k));
+    ctx.settings.verified.retain(|k, _| uploaded.contains_key(k));
     if ctx.settings.uploaded.len() != before {
         store::save(app, &ctx.settings)?;
     }
@@ -410,19 +444,19 @@ async fn run_upload(
 }
 
 /// Read the workout back and check iGPSPORT kept every step and both targets.
-async fn verify(app: &AppHandle, igp: &Igp, id: i64, sent: &serde_json::Value, label: &str) {
+async fn verify(app: &AppHandle, igp: &Igp, id: i64, sent: &serde_json::Value, label: &str) -> Option<String> {
     let want = convert::counts(&sent["data"]["structure"]);
     let stored = match igp.workout_detail(id).await {
         Ok(Some(d)) => d,
         Ok(None) | Err(_) => {
             log(app, format!("  ? {label} — couldn't read it back to verify"));
-            return;
+            return None;
         }
     };
     let structure = stored.get("structure").or_else(|| stored.pointer("/data/structure"));
     let Some(structure) = structure else {
         log(app, format!("  ? {label} — read-back had no step list to compare"));
-        return;
+        return None;
     };
     let got = convert::counts(structure);
     if got == want {
@@ -433,6 +467,7 @@ async fn verify(app: &AppHandle, igp: &Igp, id: i64, sent: &serde_json::Value, l
                 got.steps, got.main, got.second
             ),
         );
+        Some(cleanup::snapshot(id, &stored))
     } else {
         log(
             app,
@@ -441,6 +476,7 @@ async fn verify(app: &AppHandle, igp: &Igp, id: i64, sent: &serde_json::Value, l
                 got.steps, got.main, got.second, want.steps, want.main, want.second
             ),
         );
+        None
     }
 }
 
@@ -453,6 +489,10 @@ pub fn run() {
             updates::install_update,
             get_settings,
             save_settings,
+            save_preferences,
+            cleanup::review_cleanup,
+            cleanup::remove_workouts,
+            cleanup::startup_cleanup,
             forget_credentials,
             preview,
             upload
@@ -490,6 +530,30 @@ mod tests {
             start_date: "2026-12-06".into(),
             load: None,
         }
+    }
+
+    #[test]
+    fn naming_formats_and_change_detection() {
+        let mut w = workout("Tempo", 200);
+        w.workout_doc["duration"] = 5400.into();
+        for (style, expected) in [
+            (Naming::Original, "Tempo"),
+            (Naming::Date, "6 Dec · Tempo"),
+            (Naming::Weekday, "Sun · Tempo"),
+            (Naming::DateWeekday, "6 Dec Sun · Tempo"),
+            (Naming::Duration, "Tempo · 1h 30m"),
+            (Naming::DateDuration, "6 Dec · Tempo · 1h 30m"),
+        ] {
+            assert_eq!(style.title(&w), expected);
+        }
+        let previous = named_fingerprint(&w, Naming::Date);
+        assert_ne!(fingerprint(&w), previous);
+        w.start_date = "2026-12-07".into();
+        assert_ne!(named_fingerprint(&w, Naming::Date), previous);
+        w.name = "é".repeat(100);
+        let title = Naming::DateDuration.title(&w);
+        assert_eq!(title.chars().count(), 64);
+        assert!(title.ends_with("1h 30m"));
     }
 
     #[test]
