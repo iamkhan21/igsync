@@ -1,7 +1,11 @@
 name: Windows release
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+
+concurrency:
+  group: windows-release
+  queue: max
 
 permissions:
   contents: write
@@ -13,27 +17,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: npm ci
+      - name: Assign version and generate release notes
+        id: prepare
+        shell: pwsh
+        run: ./scripts/prepare-release.ps1 -RunNumber $env:GITHUB_RUN_NUMBER
       - run: npm run check
       - run: npm run test:ui
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Build and sign Windows update
         id: build
         shell: pwsh
-        run: ./scripts/release.ps1
+        run: ./scripts/release.ps1 -Version $env:RELEASE_VERSION
         env:
+          RELEASE_VERSION: ${{ steps.prepare.outputs.version }}
           IGSYNC_RELEASE_REPO: ${{ github.repository }}
           IGSYNC_PUBLIC_KEY: ${{ vars.IGSYNC_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      - name: Prepare draft with installer and update manifest
+      - name: Publish signed installer, update manifest and changelog
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           INSTALLER: ${{ steps.build.outputs.installer }}
+          TAG: ${{ steps.prepare.outputs.tag }}
         run: |
-          gh release create "$env:GITHUB_REF_NAME" --verify-tag --draft --generate-notes "$env:INSTALLER" "$env:INSTALLER.sig" "src-tauri/target/release/bundle/nsis/latest.json"
+          # An older run retried after a newer release must not replace Latest.
+          $latest = if ('${{ steps.prepare.outputs.latest }}' -eq 'true') { '--latest' } else { '--latest=false' }
+          gh release create $env:TAG --target $env:GITHUB_SHA $latest --title "igsync $env:TAG" --notes-file RELEASE_NOTES.md "$env:INSTALLER" "$env:INSTALLER.sig" "src-tauri/target/release/bundle/nsis/latest.json" CHANGELOG.md

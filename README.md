@@ -34,6 +34,9 @@ Python code rewritten in Rust.
 
 ## Updates
 
+[Download the latest Windows release](https://github.com/iamkhan21/igsync/releases/latest)
+or [read the changelog](https://github.com/iamkhan21/igsync/releases/latest/download/CHANGELOG.md).
+
 Windows release builds check GitHub Releases at startup. You can also select
 **Check for updates** in the top bar. Choose **Later** or **Install update**.
 The app verifies the installer signature before launching it. Maintainers can

@@ -172,7 +172,7 @@ async fn prepare(app: &AppHandle, oldest: &str, newest: &str) -> Result<Ctx> {
     let client = reqwest::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("igsync/", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("igsync/{}", app.package_info().version))
         .timeout(std::time::Duration::from_secs(30))
         .build()?;
 

@@ -1,12 +1,12 @@
-param([switch]$DebugBuild)
+param([switch]$DebugBuild, [string]$Version)
 $ErrorActionPreference = 'Stop'
 if ($env:IGSYNC_RELEASE_REPO -notmatch '^[\w.-]+/[\w.-]+$' -or !$env:IGSYNC_PUBLIC_KEY -or !$env:TAURI_SIGNING_PRIVATE_KEY) {
     throw 'Missing release repository or signing keys'
 }
-$version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+if (!$Version) { $Version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version }
 $tag = "v$version"
-if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME -ne $tag) { throw 'Tag and app version differ' }
 $config = @{
+    version = $Version
     plugins = @{ updater = @{ pubkey = $env:IGSYNC_PUBLIC_KEY.Trim() } }
     bundle = @{ createUpdaterArtifacts = $true }
 } | ConvertTo-Json -Depth 5 -Compress
