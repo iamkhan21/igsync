@@ -18,5 +18,7 @@ serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
 uuid = { version = "1", features = ["v4"] }
-chrono = "0.4"
+time = { version = "0.3", features = ["local-offset", "parsing", "macros"] }
+tauri-plugin-updater = "2"
 anyhow = "1"
+tokio = { version = "1", features = ["sync"] }

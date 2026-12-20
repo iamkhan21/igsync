@@ -1,12 +1,43 @@
-# igsync
+# igsync · Intervals.icu to iGPSPORT
 
-A small personal Tauri app with one job: push **planned workouts** from your
-intervals.icu calendar to **iGPSPORT custom workouts**, so they reach your
-iGPSPORT bike computer through the iGPSPORT app.
+**igsync** is an unofficial Windows desktop app for sending structured cycling
+workouts from your [Intervals.icu](https://intervals.icu/) calendar to iGPSPORT.
+Preview a week of training, inspect power targets interval by interval, then
+send one workout or a batch to your iGPSPORT custom workouts.
+
+Sync is one-way. Use the iGPSPORT mobile app to transfer workouts to your bike
+computer. igsync does not upload recorded rides to Intervals.icu.
+
+## Get started on Windows
+
+1. If a Windows installer is available under **Releases**, run the setup file.
+   Otherwise [build from source](#run--build).
+2. Open **Accounts** from the settings icon. Enter your Intervals.icu API key
+   and your iGPSPORT email and password. Choose **Save**.
+3. Select a week and open a workout to check its steps. Review the description
+   too, since it can contain notes that will be shared with iGPSPORT.
+4. Choose **Send this workout** or use the week's **Send** button. You can
+   exclude individual workouts from the batch.
+5. Check your custom workouts in iGPSPORT. If you edit a plan in Intervals.icu,
+   refresh the week and choose **Send update** for the changed workout.
+
+**Missing a workout?** Check that it's a cycling workout with structured steps,
+scheduled for today or later. Completed and past workouts are skipped. Use
+**Refresh now** if you edited the calendar recently.
+
+See [Privacy](PRIVACY.md) for data sharing and removal, and
+[Security](SECURITY.md) for private reporting instructions.
 
 The iGPSPORT API calls and the workout conversion are ported from
-[intervalssync](https://github.com/iamkhan21/intervalssync) (MIT), with the
+[intervalssync](https://github.com/iamkhan21/intervalssync) ([MIT notice](THIRD_PARTY_NOTICES.md)), with the
 Python code rewritten in Rust.
+
+## Updates
+
+Windows release builds check GitHub Releases at startup. You can also select
+**Check for updates** in the top bar. Choose **Later** or **Install update**.
+The app verifies the installer signature before launching it. Maintainers can
+follow the [release guide](RELEASING.md).
 
 ## How it works
 
@@ -48,11 +79,15 @@ Dependency versions are pinned exactly (`.npmrc` has `save-exact=true`; Rust is 
 Prerequisites: Rust (`rustup`), Microsoft C++ Build Tools, Node.js. WebView2 is already part of Windows 11.
 
 ```powershell
-npm install
-npm run icons      # once: generates src-tauri/icons from app-icon.svg
+npm ci
 npm run dev        # run the app
 npm run ui         # UI only, in a browser at http://localhost:1420, with mock data
 npm run check      # type-check the UI
+npm run test:ui    # test the workout profile helpers
 npm test           # unit tests for the workout conversion
 npm run build      # installer, copied to ./release
 ```
+
+## License
+
+[MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

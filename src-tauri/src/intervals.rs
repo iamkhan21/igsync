@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use anyhow::{bail, Context, Result};
-use chrono::NaiveDate;
+use time::Date;
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
 
@@ -15,11 +15,11 @@ const ACTIVITIES_URL: &str = "https://intervals.icu/api/v1/athlete/0/activities"
 pub async fn fetch_completed_event_ids(
     client: &Client,
     api_key: &str,
-    oldest: NaiveDate,
-    newest: NaiveDate,
+    oldest: Date,
+    newest: Date,
 ) -> Result<HashSet<i64>> {
-    let oldest_s = oldest.format("%Y-%m-%d").to_string();
-    let newest_s = newest.format("%Y-%m-%d").to_string();
+    let oldest_s = oldest.to_string();
+    let newest_s = newest.to_string();
     let data: Value = client
         .get(ACTIVITIES_URL)
         .query(&[("oldest", oldest_s.as_str()), ("newest", newest_s.as_str())])
@@ -63,11 +63,11 @@ fn str_or(v: Option<&Value>, fallback: &str) -> String {
 pub async fn fetch_calendar_workouts(
     client: &Client,
     api_key: &str,
-    oldest: NaiveDate,
-    newest: NaiveDate,
+    oldest: Date,
+    newest: Date,
 ) -> Result<Vec<CalendarWorkout>> {
-    let oldest_s = oldest.format("%Y-%m-%d").to_string();
-    let newest_s = newest.format("%Y-%m-%d").to_string();
+    let oldest_s = oldest.to_string();
+    let newest_s = newest.to_string();
     let resp = client
         .get(EVENTS_URL)
         .query(&[

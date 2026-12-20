@@ -14,13 +14,15 @@
   let saving = $state(false);
 
   const s = $derived(app.settings);
+  const changed = $derived(igpUser.trim() !== s.igpUser);
+  let error = $state("");
   const kept = "Saved — leave empty to keep";
 
   // Fill the form from what's saved each time the dialog opens.
   $effect(() => {
+    igpPassword = apiKey = error = "";
     if (app.settingsOpen) {
       igpUser = app.settings.igpUser;
-      igpPassword = apiKey = "";
     }
   });
 
@@ -31,7 +33,7 @@
       await app.saveSettings({ igpUser, igpPassword: igpPassword || null, apiKey: apiKey || null });
       app.settingsOpen = false;
     } catch (e) {
-      app.addLog(`Error: ${e}`);
+      error = String(e);
     } finally {
       saving = false;
     }
@@ -44,13 +46,14 @@
       <Dialog.Title class="text-base">Accounts</Dialog.Title>
     </Dialog.Header>
     <form class="flex flex-col gap-4.5 px-5 pt-2 pb-5" autocomplete="off" onsubmit={save}>
+      {#if error}<p role="alert" class="text-sm text-destructive">{error}</p>{/if}
       <fieldset class="flex flex-col gap-2.5">
         <legend class="mb-2 flex items-center gap-2 text-[13px] font-semibold">
           intervals.icu {#if s.hasApiKey}<span class="text-[11.5px] font-medium text-ok">connected</span>{/if}
         </legend>
         <div class="flex flex-col gap-1">
           <Label for="api-key" class="text-[12.5px] font-normal text-muted-foreground">API key — intervals.icu → Settings → Developer Settings</Label>
-          <Input id="api-key" type="password" spellcheck="false" bind:value={apiKey} placeholder={s.hasApiKey ? kept : "Paste your API key"} />
+          <Input id="api-key" required={changed || !s.hasApiKey} type="password" spellcheck="false" bind:value={apiKey} placeholder={!changed && s.hasApiKey ? kept : "Paste your API key"} />
         </div>
       </fieldset>
       <fieldset class="flex flex-col gap-2.5">
@@ -60,21 +63,21 @@
         <div class="grid gap-2.5 sm:grid-cols-2">
           <div class="flex flex-col gap-1">
             <Label for="igp-user" class="text-[12.5px] font-normal text-muted-foreground">Email</Label>
-            <Input id="igp-user" type="email" spellcheck="false" bind:value={igpUser} />
+            <Input id="igp-user" required type="email" spellcheck="false" bind:value={igpUser} />
           </div>
           <div class="flex flex-col gap-1">
             <Label for="igp-password" class="text-[12.5px] font-normal text-muted-foreground">Password</Label>
-            <Input id="igp-password" type="password" bind:value={igpPassword} placeholder={s.hasPassword ? kept : ""} />
+            <Input id="igp-password" required={changed || !s.hasPassword} type="password" bind:value={igpPassword} placeholder={!changed && s.hasPassword ? kept : ""} />
           </div>
         </div>
       </fieldset>
       <p class="m-0 flex items-start gap-2 text-xs text-muted-foreground">
         <Lock class="mt-px size-3.75 flex-none text-ok" />
-        Password and API key are kept in Windows Credential Manager. Leave a field empty to keep what's saved.
+        Windows Credential Manager stores both secrets. {changed ? "Enter both for a new account." : "Leave saved fields empty to keep them."}
       </p>
       <div class="flex items-center justify-between gap-2">
-        <Button variant="link" class="h-auto p-0 text-[12.5px] text-destructive" onclick={() => (confirmForget = true)}>Forget credentials</Button>
-        <Button type="submit" size="lg" disabled={saving}>Save</Button>
+        <Button disabled={saving || app.busy} variant="link" class="h-auto p-0 text-[12.5px] text-destructive" onclick={() => (confirmForget = true)}>Forget credentials</Button>
+        <Button type="submit" size="lg" disabled={saving || app.busy}>Save</Button>
       </div>
     </form>
   </Dialog.Content>
@@ -84,7 +87,7 @@
   <AlertDialog.Content>
     <AlertDialog.Header>
       <AlertDialog.Title>Forget credentials?</AlertDialog.Title>
-      <AlertDialog.Description>Removes the saved iGPSPORT password and intervals.icu API key from Windows Credential Manager.</AlertDialog.Description>
+      <AlertDialog.Description>Removes both saved secrets, your email and local upload history. Sending the same workouts again can create duplicates.</AlertDialog.Description>
     </AlertDialog.Header>
     <AlertDialog.Footer>
       <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>

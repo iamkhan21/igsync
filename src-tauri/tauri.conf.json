@@ -26,6 +26,7 @@
       "devCsp": null
     }
   },
+  "plugins": { "updater": { "pubkey": "" } },
   "bundle": {
     "active": true,
     "targets": [

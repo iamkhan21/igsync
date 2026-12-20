@@ -3,3 +3,19 @@ dist/
 release/
 src-tauri/target/
 src-tauri/gen/
+
+# Local credentials, signing material and rider data
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+*.key.pub
+*.pem
+*.log
+*.fit
+*.gpx
+*.tcx
+/settings.json
+/settings.json.tmp

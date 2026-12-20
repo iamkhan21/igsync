@@ -27,7 +27,8 @@ class AppState {
   loading = $state(false);
   sending = $state(false);
   /** Loading or sending: actions that change data wait. */
-  busy = $derived(this.loading || this.sending);
+  installing = $state(false);
+  busy = $derived(this.loading || this.sending || this.installing);
   /** Bumped by every load, so an answer for a week you've switched away from is dropped. */
   private loadSeq = 0;
   loadError = $state<string | null>(null);
@@ -109,7 +110,7 @@ class AppState {
    * intervals.icu and iGPSPORT again (the footer's refresh button).
    */
   async load(force = false) {
-    if (!this.configured || this.sending) return;
+    if (!this.configured || this.sending || this.installing) return;
     const seq = ++this.loadSeq;
     const w = week(this.weekOffset);
     const range = { oldest: w.oldest, newest: w.newest };
@@ -203,23 +204,40 @@ class AppState {
     }
   }
 
-  async saveSettings(args: SaveSettingsArgs) {
-    await api.saveSettings(args);
-    this.addLog("Settings saved.");
+  private resetAccount() {
+    this.loadSeq++;
+    this.loading = false;
+    this.rows = [];
+    this.log = [];
+    this.live.clear();
+    this.viewId = this.checkedAt = this.loadError = null;
+    this.health = { icu: "unknown", igp: "unknown" };
     this.skipped.clear();
-    queryClient.clear(); // another account means other workouts
-    await this.loadSettings();
+    queryClient.clear();
+    this.settings = { igpUser: "", hasPassword: false, hasApiKey: false };
+  }
+
+  async saveSettings(args: SaveSettingsArgs) {
+    try {
+      await api.saveSettings(args);
+    } finally {
+      this.resetAccount();
+      await this.loadSettings();
+    }
+    this.addLog("Settings saved.");
     this.load(true);
   }
 
   async forgetCredentials() {
     try {
-      await api.forgetCredentials();
+      try {
+        await api.forgetCredentials();
+      } finally {
+        this.resetAccount();
+        await this.loadSettings();
+      }
       this.addLog("Credentials removed.");
-      this.skipped.clear();
-      queryClient.clear();
-      await this.loadSettings();
-      this.rows = [];
+      this.settingsOpen = false;
     } catch (e) {
       this.addLog(`Error: ${e}`);
     }

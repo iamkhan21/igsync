@@ -3,11 +3,21 @@ mod igpsport;
 mod intervals;
 mod profile;
 mod store;
+mod updates;
+
+// Account writes, uploads and installer launches must not overlap.
+static EXCLUSIVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+// Keep the settings file and vault reads consistent during background prefetch.
+static ACCOUNT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn account_guard() -> Result<std::sync::MutexGuard<'static, ()>> {
+    ACCOUNT.lock().map_err(|_| anyhow!("Please restart igsync"))
+}
 
 use std::collections::HashSet;
 
 use anyhow::{anyhow, Context, Result};
-use chrono::NaiveDate;
+use time::Date;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
@@ -50,6 +60,7 @@ struct SettingsView {
 #[tauri::command]
 fn get_settings(app: AppHandle) -> Result<SettingsView, String> {
     (|| -> Result<SettingsView> {
+        let _account = account_guard()?;
         let s = store::load(&app)?;
         Ok(SettingsView {
             igp_user: s.igp_user,
@@ -60,7 +71,17 @@ fn get_settings(app: AppHandle) -> Result<SettingsView, String> {
     .map_err(err)
 }
 
-/// Empty/absent password or API key means "keep the stored one".
+fn validate_account(old: &str, user: &str, password: Option<&str>, key: Option<&str>) -> Result<()> {
+    if user.is_empty() {
+        anyhow::bail!("Enter your iGPSPORT email");
+    }
+    if old != user && (password.is_none() || key.is_none()) {
+        anyhow::bail!("Enter both the password and API key for a new account");
+    }
+    Ok(())
+}
+
+/// Only an unchanged login may keep saved secrets.
 #[tauri::command]
 fn save_settings(
     app: AppHandle,
@@ -69,25 +90,46 @@ fn save_settings(
     api_key: Option<String>,
 ) -> Result<(), String> {
     (|| -> Result<()> {
+        let _guard = EXCLUSIVE.try_lock().map_err(|_| anyhow!("Another operation is in progress"))?;
+        let _account = account_guard()?;
         let mut s = store::load(&app)?;
-        s.igp_user = igp_user.trim().to_string();
+        let user = igp_user.trim();
+        let password = igp_password.filter(|p| !p.is_empty());
+        let key = api_key.as_deref().map(str::trim).filter(|k| !k.is_empty());
+        let changed = user != s.igp_user;
+        validate_account(&s.igp_user, user, password.as_deref(), key)?;
+        if changed {
+            // A partial write must never pair a new login with old secrets.
+            clear_secrets()?;
+            s.igp_user = user.to_owned();
+        }
+        if changed || (key.is_some() && store::get_secret(ICU_API_KEY)?.as_deref() != key) {
+            s.uploaded.clear();
+            s.sent.clear();
+        }
         store::save(&app, &s)?;
-        if let Some(p) = igp_password.filter(|p| !p.is_empty()) {
+        if let Some(p) = password {
             store::set_secret(IGP_PASSWORD, &p)?;
         }
-        if let Some(k) = api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
-            store::set_secret(ICU_API_KEY, &k)?;
+        if let Some(k) = key {
+            store::set_secret(ICU_API_KEY, k)?;
         }
         Ok(())
     })()
     .map_err(err)
 }
 
+fn clear_secrets() -> Result<()> {
+    // Attempt both even if the first operation fails.
+    store::delete_secret(IGP_PASSWORD).and(store::delete_secret(ICU_API_KEY))
+}
+
 #[tauri::command]
-fn forget_credentials() -> Result<(), String> {
-    store::delete_secret(IGP_PASSWORD)
-        .and_then(|_| store::delete_secret(ICU_API_KEY))
-        .map_err(err)
+fn forget_credentials(app: AppHandle) -> Result<(), String> {
+    let _guard = EXCLUSIVE.try_lock().map_err(|_| "Another operation is in progress")?;
+    let _account = account_guard().map_err(err)?;
+    clear_secrets().map_err(err)?;
+    store::save(&app, &Settings::default()).map_err(err)
 }
 
 // ---------------------------------------------------------------- workouts
@@ -103,15 +145,12 @@ struct Ctx {
     today: String,
 }
 
-fn parse_date(s: &str) -> Result<NaiveDate> {
-    NaiveDate::parse_from_str(s, "%Y-%m-%d").with_context(|| format!("bad date {s:?}"))
+fn parse_date(s: &str) -> Result<Date> {
+    Date::parse(s, time::macros::format_description!("[year]-[month]-[day]")).with_context(|| format!("bad date {s:?}"))
 }
 
-async fn prepare(app: &AppHandle, oldest: &str, newest: &str) -> Result<Ctx> {
-    let (oldest, newest) = (parse_date(oldest)?, parse_date(newest)?);
-    if newest < oldest {
-        return Err(anyhow!("'To' date is before 'From' date"));
-    }
+fn read_account(app: &AppHandle) -> Result<(Settings, String, String)> {
+    let _account = account_guard()?;
     let settings = store::load(app)?;
     if settings.igp_user.is_empty() {
         return Err(anyhow!("Set your iGPSPORT login in Settings first"));
@@ -120,14 +159,26 @@ async fn prepare(app: &AppHandle, oldest: &str, newest: &str) -> Result<Ctx> {
         .ok_or_else(|| anyhow!("Set your iGPSPORT password in Settings first"))?;
     let api_key = store::get_secret(ICU_API_KEY)?
         .ok_or_else(|| anyhow!("Set your intervals.icu API key in Settings first"))?;
+    Ok((settings, password, api_key))
+}
+
+async fn prepare(app: &AppHandle, oldest: &str, newest: &str) -> Result<Ctx> {
+    let (oldest, newest) = (parse_date(oldest)?, parse_date(newest)?);
+    if newest < oldest {
+        return Err(anyhow!("'To' date is before 'From' date"));
+    }
+    let (settings, password, api_key) = read_account(app)?;
 
     let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("igsync/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(30))
         .build()?;
 
     log(app, "Logging in to iGPSPORT…");
     let igp = Igp::login(client.clone(), &settings.igp_user, &password).await?;
+    drop(password);
     let live_ids = igp.custom_workout_ids().await?;
     log(app, format!("{} custom workouts on iGPSPORT.", live_ids.len()));
 
@@ -140,7 +191,7 @@ async fn prepare(app: &AppHandle, oldest: &str, newest: &str) -> Result<Ctx> {
     let done = calendar.iter().filter(|w| completed.contains(&w.event_id)).count();
     log(app, format!("{} planned workouts, {done} already done.", calendar.len()));
 
-    let today = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
+    let today = time::OffsetDateTime::now_local().context("Cannot determine local date")?.date().to_string();
     Ok(Ctx { settings, igp, live_ids, calendar, completed, today })
 }
 
@@ -251,6 +302,7 @@ async fn upload(
     event_ids: Option<Vec<i64>>,
     force: bool,
 ) -> Result<UploadSummary, String> {
+    let _guard = EXCLUSIVE.try_lock().map_err(|_| "Another operation is in progress")?;
     run_upload(&app, &oldest, &newest, event_ids, force).await.map_err(err)
 }
 
@@ -395,7 +447,10 @@ async fn verify(app: &AppHandle, igp: &Igp, id: i64, sent: &serde_json::Value, l
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            updates::check_update,
+            updates::install_update,
             get_settings,
             save_settings,
             forget_credentials,
@@ -409,6 +464,21 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_switch_requires_both_secrets() {
+        assert!(validate_account("a", "a", None, None).is_ok());
+        assert!(validate_account("a", "", Some("p"), Some("k")).is_err());
+        assert!(validate_account("a", "b", None, Some("k")).is_err());
+        assert!(validate_account("a", "b", Some("p"), None).is_err());
+        assert!(validate_account("a", "b", Some("p"), Some("k")).is_ok());
+    }
+
+    #[test]
+    fn calendar_dates_round_trip() {
+        assert_eq!(parse_date("2028-02-29").unwrap().to_string(), "2028-02-29");
+        assert!(parse_date("2027-02-29").is_err());
+    }
 
     fn workout(name: &str, watts: i64) -> CalendarWorkout {
         CalendarWorkout {

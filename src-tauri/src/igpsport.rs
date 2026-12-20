@@ -30,6 +30,7 @@ impl Igp {
             .await
             .context("could not reach iGPSPORT")?;
         let status = resp.status();
+        if !status.is_success() { bail!("iGPSPORT login failed (HTTP {status})"); }
         let body: Value = resp
             .json()
             .await
@@ -41,12 +42,7 @@ impl Igp {
             .and_then(Value::as_str)
             .filter(|t| !t.is_empty());
         let Some(token) = token else {
-            let msg = body
-                .get("message")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("HTTP {status}"));
-            bail!("iGPSPORT login failed: {msg} — check your email and password");
+            bail!("iGPSPORT login failed - check your email and password");
         };
 
         Ok(Self { client, token: token.to_string() })
