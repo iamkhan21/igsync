@@ -19,3 +19,7 @@ src-tauri/gen/
 *.tcx
 /settings.json
 /settings.json.tmp
+
+# Personal Claude Code files (launch.json is shared)
+.claude/settings.local.json
+.claude/worktrees/

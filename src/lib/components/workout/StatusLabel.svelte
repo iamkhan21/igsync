@@ -13,7 +13,7 @@
 <!-- The small status line at the top of a card. -->
 <span class={cn(
   "inline-flex items-center gap-1.5 text-[11px] font-semibold",
-  ({ new: "text-primary-text", changed: "text-warn", on_igpsport: "text-ok", done: "text-ok", completed: "text-ok", failed: "text-destructive", no_steps: "text-warn" } as Record<string, string>)[state] ?? "text-muted-foreground",
+  ({ new: "text-primary-text", changed: "text-warn", on_igpsport: "text-ok", done: "text-ok", completed: "text-ok", failed: "text-destructive", no_steps: "text-warn", unconvertible: "text-warn" } as Record<string, string>)[state] ?? "text-muted-foreground",
 )}>
   {#if state === "new"}
     <span class="size-2 rounded-full border-2 border-current"></span>New
@@ -33,6 +33,8 @@
     <span class="size-2 rounded-full border-2 border-current"></span>Missed
   {:else if state === "no_steps"}
     No steps
+  {:else if state === "unconvertible"}
+    Can't send
   {:else}
     Not a ride
   {/if}

@@ -46,7 +46,7 @@ export function mockTransport(): Transport {
       "Warmup\n- 15m ramp 50-70% 90rpm\n- 10m 60-70% 85-95rpm\n\nMain\n- 25m 76-85% 85-90rpm\n- 10m 60% 90rpm\n- 25m 76-85% 85-90rpm\n\nZ2\n- 15m 60-70% 85-95rpm\n\nCooldown\n- 10m 50% 90rpm\n\nKey session 2. Tempo 2×25 (was 2×20) at 209–234 W, steady in ERG, breathing under control.\nFuel: 60 g carbs/h on a timer — every 20 min.",
   };
   const vo2: PlannedRow = {
-    eventId: 8, date: day(2), name: "VO2max 5×4 min", activityType: "Ride", status: "changed", durationSecs: 3900, load: 74, ftp: FTP,
+    eventId: 8, date: day(2), name: "VO2max 5×4 min", activityType: "Ride", status: "changed", renamed: true, durationSecs: 3900, load: 74, ftp: FTP,
     profile: [ss(900, 50, 75), ...Array(5).fill([ss(240, 118), ss(240, 45)]).flat(), ss(600, 55, 40)],
     steps: [
       st(900, 50, 75, { warmup: true, ramp: true }),
@@ -70,6 +70,10 @@ export function mockTransport(): Transport {
       profile: [ss(600, 45, 70), ...Array(3).fill([ss(720, 90), ss(300, 50)]).flat(), ss(600, 60, 40)] },
     { eventId: 3, date: day(3), name: "Endurance — gravel loop", activityType: "GravelRide", status: "new", durationSecs: 9000, load: 105,
       profile: [ss(600, 55, 68), ss(7800, 68), ss(600, 60, 45)] },
+    { eventId: 9, date: day(3), name: "Hill repeats 5 km", activityType: "Ride", status: "unconvertible", durationSecs: 1500, load: 40,
+      problem: "“Climb” is set by distance. Give it a time in intervals.icu",
+      steps: [st(900, 60, null, { warmup: true }), { text: "Climb", power: { units: "%ftp", value: 95 } }, st(600, 50, null, { cooldown: true })],
+      profile: [ss(900, 60), ss(300, 95), ss(600, 50)] },
     { eventId: 4, date: day(4), name: "Recovery spin", activityType: "VirtualRide", status: "new", durationSecs: 2700, load: 22,
       profile: [ss(2700, 48)] },
     { eventId: 5, date: day(4), name: "Strength — legs", activityType: "WeightTraining", status: "unsupported", durationSecs: 2700, load: 30, profile: [] },

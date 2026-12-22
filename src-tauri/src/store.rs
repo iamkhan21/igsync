@@ -3,7 +3,7 @@
 //! Secrets never touch disk as files: on Windows they live in Credential Manager
 //! (generic credentials named `...igsync`), on macOS in the Keychain.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
@@ -26,6 +26,9 @@ pub struct Settings {
     pub sent: BTreeMap<String, String>,
     /// Fingerprint of the detail read back from iGPSPORT after sending.
     pub verified: BTreeMap<String, String>,
+    /// intervals.icu event id → the iGPSPORT workouts that existed before an upload whose
+    /// outcome isn't known, so a retry can find what it created.
+    pub unconfirmed: BTreeMap<String, BTreeSet<i64>>,
 }
 
 fn settings_path(app: &AppHandle) -> Result<PathBuf> {

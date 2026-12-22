@@ -6,8 +6,7 @@ use anyhow::{bail, Context, Result};
 use reqwest::Client;
 use serde_json::{json, Value};
 
-const LOGIN_URL: &str = "https://prod.en.igpsport.com/service/auth/account/login";
-const MOBILE_API: &str = "https://prod.en.igpsport.com/service/mobile/api";
+const BASE: &str = "https://prod.en.igpsport.com/service";
 
 /// Integer from a JSON number or numeric string.
 fn as_i64(v: &Value) -> Option<i64> {
@@ -19,12 +18,32 @@ fn as_i64(v: &Value) -> Option<i64> {
 pub struct Igp {
     client: Client,
     token: String,
+    base: String,
 }
 
 impl Igp {
+    /// Continue an earlier login.
+    pub fn resume(client: Client, token: String) -> Self {
+        Self { client, token, base: BASE.into() }
+    }
+
+    #[cfg(test)]
+    pub fn at(base: String) -> Self {
+        let client = Client::builder().no_proxy().build().unwrap();
+        Self { client, token: "test".into(), base }
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    fn api(&self, path: &str) -> String {
+        format!("{}/mobile/api/WorkOut/{path}", self.base)
+    }
+
     pub async fn login(client: Client, user: &str, password: &str) -> Result<Self> {
         let resp = client
-            .post(LOGIN_URL)
+            .post(format!("{BASE}/auth/account/login"))
             .json(&json!({ "appId": "igpsport-web", "username": user, "password": password }))
             .send()
             .await
@@ -45,13 +64,13 @@ impl Igp {
             bail!("iGPSPORT login failed - check your email and password");
         };
 
-        Ok(Self { client, token: token.to_string() })
+        Ok(Self::resume(client, token.to_string()))
     }
 
     /// Every custom-workout id currently in the iGPSPORT account.
     pub async fn custom_workout_ids(&self) -> Result<HashSet<i64>> {
         const PAGE_SIZE: usize = 50;
-        let url = format!("{MOBILE_API}/WorkOut/CustomWorkout");
+        let url = self.api("CustomWorkout");
         let mut ids = HashSet::new();
         let mut page = 1;
         loop {
@@ -96,7 +115,7 @@ impl Igp {
 
     /// The workout as iGPSPORT stored it (its `structure` of steps), for read-back checks.
     pub async fn workout_detail(&self, id: i64) -> Result<Option<Value>> {
-        let url = format!("{MOBILE_API}/WorkOut/GetWorkOutDetail");
+        let url = self.api("GetWorkOutDetail");
         let body: Value = self
             .client
             .get(url)
@@ -115,7 +134,7 @@ impl Igp {
 
     pub async fn delete_custom_workout(&self, id: i64) -> Result<()> {
         anyhow::ensure!(id > 0, "Invalid workout ID");
-        let response = self.client.post(format!("{MOBILE_API}/WorkOut/CustomWorkoutDel"))
+        let response = self.client.post(self.api("CustomWorkoutDel"))
             .bearer_auth(&self.token)
             .json(&json!({ "id": id }))
             .send().await?;
@@ -128,7 +147,7 @@ impl Igp {
 
     /// Create (or update, when body.data.id is set) a custom workout. Returns its id.
     pub async fn upload_workout(&self, body: &Value) -> Result<Option<i64>> {
-        let url = format!("{MOBILE_API}/WorkOut/EditCustomWorkOut");
+        let url = self.api("EditCustomWorkOut");
         let resp = self
             .client
             .post(url)
@@ -145,5 +164,41 @@ impl Igp {
             return Ok(None);
         }
         Ok(data.get("data").and_then(|d| d.get("workoutId")).and_then(as_i64))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock_server::serve;
+    use tauri::async_runtime::block_on;
+
+    #[test]
+    fn lists_every_page() {
+        let igp = Igp::at(serve(|path, _| {
+            let ids = if path.contains("PageIndex=1&") { 1..=50 } else { 51..=53 };
+            let items: Vec<Value> = ids.map(|i| json!({ "workoutId": i.to_string() })).collect();
+            Some(json!({ "code": 0, "data": { "items": items } }))
+        }));
+        assert_eq!(block_on(igp.custom_workout_ids()).unwrap(), (1..=53).collect());
+    }
+
+    #[test]
+    fn a_failed_list_is_never_an_empty_one() {
+        for answer in [json!({ "code": 401 }), json!({ "code": 0 }), json!({ "code": 0, "data": { "items": [{}] } })] {
+            let igp = Igp::at(serve(move |_, _| Some(answer.clone())));
+            assert!(block_on(igp.custom_workout_ids()).is_err());
+        }
+    }
+
+    #[test]
+    fn removal_must_be_confirmed() {
+        for (answer, ok) in [(json!({ "code": 0, "data": true }), true), (json!({ "code": 0, "data": false }), false)] {
+            let igp = Igp::at(serve(move |_, body| {
+                assert_eq!(body, json!({ "id": 7 }));
+                Some(answer.clone())
+            }));
+            assert_eq!(block_on(igp.delete_custom_workout(7)).is_ok(), ok);
+        }
     }
 }

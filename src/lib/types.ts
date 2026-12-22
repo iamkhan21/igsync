@@ -1,7 +1,7 @@
 // Shapes of what the Rust commands in src-tauri/src/lib.rs return. Keep in step with it.
 
 /** completed / missed: days that have passed (ridden, or planned and not done). Never sent. */
-export type Status = "new" | "changed" | "on_igpsport" | "no_steps" | "unsupported" | "completed" | "missed";
+export type Status = "new" | "changed" | "on_igpsport" | "no_steps" | "unconvertible" | "unsupported" | "completed" | "missed";
 export type LiveState = "uploading" | "done" | "failed";
 
 export interface Preferences {
@@ -79,6 +79,10 @@ export interface PlannedRow {
   name: string;
   activityType: string;
   status: Status;
+  /** Why an "unconvertible" workout can't be sent. */
+  problem?: string | null;
+  /** A "changed" workout that differs only by the naming setting. */
+  renamed?: boolean;
   durationSecs: number;
   load: number | null;
   profile: Seg[];

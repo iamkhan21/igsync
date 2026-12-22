@@ -37,14 +37,14 @@
 >
   <div class="flex min-h-5.5 items-center">
     <StatusLabel {row} />
-    {#if notes || changed}
+    {#if notes || changed || row.problem}
       <Popover.Root bind:open={notesOpen}>
         <Popover.Trigger
           class={cn(
             "ml-auto grid size-5.5 place-items-center rounded-md hover:bg-muted data-[state=open]:bg-primary-soft data-[state=open]:text-primary-text",
-            changed ? "text-warn" : "text-muted-foreground",
+            changed || row.problem ? "text-warn" : "text-muted-foreground",
           )}
-          aria-label={changed ? `What changed in ${row.name}` : `Notes for ${row.name}`}
+          aria-label={changed ? `What changed in ${row.name}` : row.problem ? `Why ${row.name} can't be sent` : `Notes for ${row.name}`}
           onclick={(e: MouseEvent) => e.stopPropagation()}
         >
           <Info class="size-3.75" />
@@ -52,8 +52,15 @@
         <Popover.Content align="start" class="w-68 gap-2 p-3.5" onclick={(e: MouseEvent) => e.stopPropagation()}>
           {#if changed}
             <p class="text-[12.5px] leading-normal">
-              <b class="font-semibold text-warn">Changed</b> in intervals.icu after it was sent. Sending updates it on iGPSPORT.
+              {#if row.renamed}
+                <b class="font-semibold text-warn">New name format.</b> The workout itself is the same. Sending renames it on iGPSPORT.
+              {:else}
+                <b class="font-semibold text-warn">Changed</b> in intervals.icu after it was sent. Sending updates it on iGPSPORT.
+              {/if}
             </p>
+          {/if}
+          {#if row.problem}
+            <p class="text-[12.5px] leading-normal"><b class="font-semibold text-warn">Can't send.</b> {row.problem}.</p>
           {/if}
           {#if notes}
             <div class="text-[11.5px] font-semibold text-muted-foreground">Notes from intervals.icu</div>

@@ -61,6 +61,7 @@ class AppState {
   onBikeCount = $derived(this.rows.filter((r) => r.status === "on_igpsport").length);
   skippedCount = $derived(this.rows.filter((r) => PENDING(r) && this.skipped.has(r.eventId)).length);
   unstructuredCount = $derived(this.rows.filter((r) => r.status === "no_steps").length);
+  unconvertibleCount = $derived(this.rows.filter((r) => r.status === "unconvertible").length);
   /** Totals for the headline: what you're sending, or the whole week once it's all on the bike. */
   totals = $derived.by(() => {
     const list = this.toSend.length ? this.toSend : this.ahead;

@@ -1,6 +1,6 @@
 [package]
 name = "igsync"
-version = "0.1.0"
+version = "0.2.0"
 description = "Upload intervals.icu planned workouts to iGPSPORT"
 edition = "2021"
 
@@ -19,6 +19,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
 uuid = { version = "1", features = ["v4"] }
 time = { version = "0.3", features = ["local-offset", "parsing", "macros"] }
+tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 anyhow = "1"
 tokio = { version = "1", features = ["sync"] }

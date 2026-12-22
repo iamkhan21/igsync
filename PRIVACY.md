@@ -8,7 +8,8 @@ igsync account, analytics service or intermediary sync server.
 - Intervals.icu receives your API key and the date range. igsync reads planned
   workouts and checks activities for matches so it can skip completed plans.
 - iGPSPORT receives your login email and password. The app uses the returned
-  access token to check your custom workouts.
+  access token to check your custom workouts, and keeps it in memory for up to
+  30 minutes. The token is never written to disk.
 
 ## When you send a workout
 

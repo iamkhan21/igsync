@@ -16,6 +16,7 @@
     completed: { label: "Done", variant: "ok", icon: Check },
     missed: { label: "Missed", variant: "muted" },
     no_steps: { label: "No steps", variant: "warn" },
+    unconvertible: { label: "Can't send", variant: "warn" },
     unsupported: { label: "Not a ride", variant: "muted" },
     uploading: { label: "Sending", variant: "muted", icon: LoaderCircle },
     done: { label: "Sent", variant: "ok", icon: Check },
@@ -26,6 +27,7 @@
   const chip = $derived(CHIP[state] ?? { label: state, variant: "muted" as const });
   const title = $derived(
     row.status === "no_steps" ? "This workout has no structured steps in intervals.icu"
+    : row.status === "unconvertible" ? (row.problem ?? undefined)
     : row.status === "unsupported" ? "iGPSPORT custom workouts are bike-only"
     : undefined,
   );

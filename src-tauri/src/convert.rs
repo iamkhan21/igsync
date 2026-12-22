@@ -71,31 +71,53 @@ fn power_target(step: &Map<String, Value>) -> Option<Value> {
     }
 }
 
-fn hr_custom(lo: f64, hi: f64) -> Value {
-    json!({ "unit": "HeartRateCustom", "minValue": lo as i64, "maxValue": hi as i64 })
+fn hr_custom(lo: i64, hi: i64) -> Value {
+    json!({ "unit": "HeartRateCustom", "minValue": lo, "maxValue": hi })
 }
+
+/// Lowest number believed to be beats per minute when a target doesn't name its unit.
+const MIN_BPM: i64 = 30;
 
 fn hr_target(step: &Map<String, Value>) -> Option<Value> {
     if let Some(Value::Object(r)) = step.get("_hr") {
         let (s, e, v) = bounds(r);
-        if let (Some(lo), Some(hi)) = (s.or(v), e.or(v)) {
+        if let Some((lo, hi)) = range(s, e, v, true) {
             return Some(hr_custom(lo, hi));
         }
     }
     let Value::Object(h) = step.get("hr")? else {
         return None;
     };
+    let units = h.get("units").and_then(Value::as_str).unwrap_or("").to_lowercase();
     let (s, e, v) = bounds(h);
-    if let (Some(lo), Some(hi)) = (s, e) {
-        return Some(hr_custom(lo, hi));
-    }
-    let v = v?;
-    if (1.0..=5.0).contains(&v) && v.fract() == 0.0 {
+    let (lo, hi) = range(s, e, v, true)?;
+    // Unresolved fallbacks. A percentage or a range of zones is never sent as bpm.
+    match units.as_str() {
         // A bare 1–5 is an HR zone number.
-        Some(json!({ "unit": "HeartRate", "value": v as i64 }))
-    } else {
-        Some(hr_custom(v, v))
+        "" | "hr_zone" if lo == hi && (1..=5).contains(&lo) => Some(json!({ "unit": "HeartRate", "value": lo })),
+        "" | "bpm" if lo >= MIN_BPM => Some(hr_custom(lo, hi)),
+        _ => None,
     }
+}
+
+/// Steps planned with a power or HR target that can't be expressed on iGPSPORT, usually
+/// because intervals.icu has no FTP or threshold HR to resolve it with. They're sent
+/// without a target.
+pub fn missing_targets(doc: &Value) -> usize {
+    fn go(steps: Option<&Value>) -> usize {
+        steps
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .map(|s| {
+                let planned = truthy(s.get("power")) || truthy(s.get("hr"));
+                let missing = planned && power_target(s).or_else(|| hr_target(s)).is_none();
+                missing as usize + go(s.get("steps"))
+            })
+            .sum()
+    }
+    go(doc.get("steps"))
 }
 
 fn cadence_target(step: &Map<String, Value>) -> Option<Value> {
@@ -133,25 +155,45 @@ fn intensity_class(step: &Map<String, Value>) -> &'static str {
     }
 }
 
+/// Why a workout can't be sent.
+#[derive(Debug, PartialEq)]
+pub enum Unsendable {
+    NoSteps,
+    /// A step iGPSPORT can't be given. Sending the rest would silently change the workout.
+    Step(String),
+}
+
+impl std::fmt::Display for Unsendable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoSteps => write!(f, "no structured steps (add steps in intervals.icu)"),
+            Self::Step(problem) => write!(f, "{problem}"),
+        }
+    }
+}
+
+/// Whether a step without a duration still asks for some riding (as opposed to a bare note).
+fn has_work(s: &Map<String, Value>) -> bool {
+    ["distance", "power", "_power", "hr", "_hr", "pace", "_pace", "cadence", "freeride", "steps"]
+        .iter()
+        .any(|k| truthy(s.get(*k)))
+}
+
 /// One intervals.icu step → iGPSPORT steps (usually one; a ramp becomes several).
-fn map_step(step: &Value, index: usize) -> Vec<Value> {
+fn map_step(step: &Value, index: usize) -> Result<Vec<Value>, Unsendable> {
     let Some(s) = step.as_object() else {
-        return vec![];
+        return Ok(vec![]);
     };
 
     if truthy(s.get("reps")) {
         if let Some(Value::Array(nested)) = s.get("steps") {
             if !nested.is_empty() {
-                let children: Vec<Value> = nested
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(i, c)| map_step(c, i + 1))
-                    .collect();
+                let children = map_steps(nested)?;
                 if children.is_empty() {
-                    return vec![];
+                    return Ok(vec![]);
                 }
                 let reps = num(s.get("reps")).unwrap_or(1.0) as i64;
-                return vec![json!({
+                return Ok(vec![json!({
                     "type": "Repetition",
                     "name": step_name(s, index),
                     "uuid": Uuid::new_v4().to_string(),
@@ -159,7 +201,7 @@ fn map_step(step: &Value, index: usize) -> Vec<Value> {
                     "openDuration": "false",
                     "length": { "unit": "Repetition", "value": reps },
                     "steps": children,
-                })];
+                })]);
             }
         }
     }
@@ -175,8 +217,16 @@ fn map_step(step: &Value, index: usize) -> Vec<Value> {
     let duration = if open {
         None
     } else {
-        let Some(d) = num(s.get("duration")) else {
-            return vec![];
+        let Some(d) = num(s.get("duration")).filter(|d| *d >= 1.0) else {
+            if !has_work(s) {
+                return Ok(vec![]);
+            }
+            let name = step_name(s, index);
+            return Err(Unsendable::Step(if truthy(s.get("distance")) {
+                format!("“{name}” is set by distance. Give it a time in intervals.icu")
+            } else {
+                format!("“{name}” has no duration. Set one in intervals.icu")
+            }));
         };
         out.insert("length".into(), json!({ "unit": "Second", "value": d as i64 }));
         Some(d)
@@ -193,10 +243,18 @@ fn map_step(step: &Value, index: usize) -> Vec<Value> {
 
     if let (Some(d), true) = (duration, truthy(s.get("ramp"))) {
         if let Some(stairs) = staircase(&out, s, d) {
-            return stairs;
+            return Ok(stairs);
         }
     }
-    vec![Value::Object(out)]
+    Ok(vec![Value::Object(out)])
+}
+
+fn map_steps(steps: &[Value]) -> Result<Vec<Value>, Unsendable> {
+    let mut out = Vec::new();
+    for (i, s) in steps.iter().enumerate() {
+        out.extend(map_step(s, i + 1)?);
+    }
+    Ok(out)
 }
 
 /// Longest ramp split: keeps workouts well under device step limits.
@@ -310,21 +368,70 @@ pub fn counts(structure: &Value) -> Counts {
     c
 }
 
-/// Build the EditCustomWorkOut body, or None when the workout has no usable steps.
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (num(Some(a)), num(Some(b))) {
+        (Some(a), Some(b)) => (a - b).abs() < 0.5,
+        _ => match (a.as_str(), b.as_str()) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => a == b,
+        },
+    }
+}
+
+/// What iGPSPORT stored differently from the steps we sent, if anything. A field its
+/// read-back leaves out can't be compared and is not a difference.
+pub fn difference(sent: &Value, stored: &Value) -> Option<String> {
+    fn go(sent: &[Value], stored: &[Value]) -> Option<String> {
+        if sent.len() != stored.len() {
+            return Some("the steps are grouped differently".into());
+        }
+        sent.iter().zip(stored).find_map(|(a, b)| {
+            let name = a.get("name").and_then(Value::as_str).unwrap_or("a step");
+            for (part, label) in [
+                ("length", "length"),
+                ("intensityTarget", "target"),
+                ("secondaryIntensityTarget", "cadence"),
+            ] {
+                let Some(want) = a.get(part).and_then(Value::as_object) else {
+                    continue;
+                };
+                for (key, v) in want {
+                    // Next to a range, `value` is only a placeholder.
+                    if key == "value" && want.contains_key("minValue") {
+                        continue;
+                    }
+                    let got = b.get(part).and_then(|p| p.get(key)).filter(|g| !g.is_null());
+                    if let Some(got) = got.filter(|g| !same_value(v, g)) {
+                        return Some(format!("“{name}” has a different {label}: {key} {got}, sent {v}"));
+                    }
+                }
+            }
+            let nested = |s: &Value| s.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
+            go(&nested(a), &nested(b))
+        })
+    }
+
+    let (want, got) = (counts(sent), counts(stored));
+    if want != got {
+        return Some(format!(
+            "it has {} steps / {} power-HR / {} cadence, sent {} / {} / {}",
+            got.steps, got.main, got.second, want.steps, want.main, want.second
+        ));
+    }
+    go(sent.as_array()?, stored.as_array()?)
+}
+
+/// Build the EditCustomWorkOut body, or say why the workout can't be sent as planned.
 pub fn icu_workout_to_igps(
     name: &str,
     description: &str,
     doc: &Value,
     existing_workout_id: Option<i64>,
-) -> Option<Value> {
-    let raw = doc.get("steps").and_then(Value::as_array).filter(|a| !a.is_empty())?;
-    let structure: Vec<Value> = raw
-        .iter()
-        .enumerate()
-        .flat_map(|(i, s)| map_step(s, i + 1))
-        .collect();
+) -> Result<Value, Unsendable> {
+    let raw = doc.get("steps").and_then(Value::as_array).ok_or(Unsendable::NoSteps)?;
+    let structure = map_steps(raw)?;
     if structure.is_empty() {
-        return None;
+        return Err(Unsendable::NoSteps);
     }
 
     let doc_desc = match doc.get("description").and_then(Value::as_str) {
@@ -344,7 +451,7 @@ pub fn icu_workout_to_igps(
     if let Some(id) = existing_workout_id {
         data["id"] = json!(id.to_string());
     }
-    Some(json!({ "data": data }))
+    Ok(json!({ "data": data }))
 }
 
 #[cfg(test)]
@@ -505,8 +612,95 @@ mod tests {
     }
 
     #[test]
-    fn no_steps_is_none() {
-        assert!(icu_workout_to_igps("x", "", &json!({ "steps": [] }), None).is_none());
-        assert!(icu_workout_to_igps("x", "", &json!({}), None).is_none());
+    fn no_steps_is_reported() {
+        for doc in [json!({}), json!({ "steps": [] }), json!({ "steps": [{ "text": "Just a note" }] })] {
+            assert_eq!(icu_workout_to_igps("x", "", &doc, None), Err(Unsendable::NoSteps));
+        }
+    }
+
+    fn hr_of(step: Value) -> Option<Value> {
+        hr_target(step.as_object().unwrap())
+    }
+
+    #[test]
+    fn heart_rate_units_are_respected() {
+        let bpm = |lo: i64, hi: i64| Some(json!({ "unit": "HeartRateCustom", "minValue": lo, "maxValue": hi }));
+        let zone = |z: i64| Some(json!({ "unit": "HeartRate", "value": z }));
+        for (hr, want) in [
+            (json!({ "units": "bpm", "start": 150, "end": 140 }), bpm(140, 150)),
+            (json!({ "value": 145 }), bpm(145, 145)),
+            (json!({ "units": "hr_zone", "value": 3 }), zone(3)),
+            (json!({ "units": "hr_zone", "start": 2, "end": 2 }), zone(2)),
+            // Percentages and zone ranges must never turn into bpm.
+            (json!({ "units": "hr_zone", "start": 2, "end": 3 }), None),
+            (json!({ "units": "%lthr", "start": 80, "end": 90 }), None),
+            (json!({ "units": "%hr", "value": 75 }), None),
+            (json!({ "start": 2, "end": 3 }), None),
+        ] {
+            assert_eq!(hr_of(json!({ "hr": hr })), want, "{hr}");
+        }
+        // Resolved bpm wins whatever the unit.
+        let resolved = json!({ "hr": { "units": "%lthr", "start": 80, "end": 90 }, "_hr": { "start": 136, "end": 153 } });
+        assert_eq!(hr_of(resolved), bpm(136, 153));
+    }
+
+    #[test]
+    fn unresolved_targets_are_counted() {
+        let doc = json!({ "steps": [
+            { "duration": 60, "hr": { "units": "%lthr", "value": 80 } },
+            { "duration": 60 },
+            { "reps": 2, "steps": [
+                { "duration": 60, "power": { "units": "power_zone", "value": 2 } },
+                { "duration": 60, "power": { "units": "%ftp", "value": 60 } }
+            ]}
+        ]});
+        assert_eq!(missing_targets(&doc), 2);
+    }
+
+    #[test]
+    fn steps_without_a_duration_block_the_workout() {
+        let ok = json!({ "duration": 600, "power": { "units": "%ftp", "value": 60 } });
+        for bad in [
+            json!({ "text": "5 km hard", "distance": 5000 }),
+            json!({ "duration": 0, "power": { "units": "%ftp", "value": 90 } }),
+            json!({ "steps": [{ "duration": 60 }] }),
+            json!({ "reps": 3, "steps": [{ "distance": 1000 }] }),
+        ] {
+            let doc = json!({ "steps": [ok, bad, ok] });
+            assert!(matches!(icu_workout_to_igps("x", "", &doc, None), Err(Unsendable::Step(_))), "{bad}");
+        }
+        // Distance steps that also have a time, and bare notes, are fine.
+        let doc = json!({ "steps": [ok, { "distance": 5000, "duration": 480 }, { "text": "Eat" }] });
+        let body = icu_workout_to_igps("x", "", &doc, None).unwrap();
+        assert_eq!(body["data"]["structure"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn read_back_differences_are_found() {
+        let doc = json!({ "steps": [{ "reps": 3, "steps": [
+            { "duration": 300, "_power": { "start": 200, "end": 220 }, "cadence": { "value": 90 } }
+        ]}]});
+        let sent = icu_workout_to_igps("x", "", &doc, None).unwrap()["data"]["structure"].clone();
+        assert_eq!(difference(&sent, &sent), None);
+
+        // Formatting, placeholders and fields left out don't count.
+        let mut same = sent.clone();
+        same[0]["steps"][0]["length"]["value"] = json!("300");
+        same[0]["steps"][0]["intensityTarget"]["value"] = json!(210);
+        same[0]["steps"][0]["intensityTarget"]["maxValue"] = Value::Null;
+        assert_eq!(difference(&sent, &same), None);
+
+        for (path, value) in [
+            ("/0/length/value", json!(2)),
+            ("/0/steps/0/length/value", json!(30)),
+            ("/0/steps/0/intensityTarget/minValue", json!(100)),
+            ("/0/steps/0/intensityTarget/unit", json!("PercentOfFtp")),
+            ("/0/steps/0/secondaryIntensityTarget/maxValue", json!(60)),
+            ("/0/steps/0/intensityTarget", Value::Null),
+        ] {
+            let mut other = sent.clone();
+            *other.pointer_mut(path).unwrap() = value;
+            assert!(difference(&sent, &other).is_some(), "{path}");
+        }
     }
 }

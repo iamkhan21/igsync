@@ -1,7 +1,9 @@
 # Publishing Windows updates
 
-Every push to `main` queues one Windows release, including merges and
-documentation changes. A push with multiple commits produces one release.
+Every push to `main` that changes the app queues one Windows release, including
+merges. Pushes that only touch documentation don't. A push with multiple commits
+produces one release. Pull requests run the same tests, plus lints, through
+`check.yml`, without access to the signing key.
 The workflow publishes automatically after tests, packaging and signing succeed.
 Other branches and tag pushes do not trigger releases.
 
@@ -38,5 +40,8 @@ commits are needed.
 The first installation requires the release installer. Builds from
 `npm run build` have no configured update channel. Tauri update signatures
 are separate from Windows Authenticode publisher certificates.
+
+Workflow actions are pinned to commit hashes because this job holds the signing
+key. To update one, replace the hash and the version comment beside it.
 
 See the [Tauri updater guide](https://v2.tauri.app/plugin/updater/).

@@ -80,7 +80,7 @@
         </Button>
       {:else}
         <Button size="lg" disabled>
-          {({ unsupported: "Not a ride", completed: "Done", missed: "In the past", no_steps: "No steps to send" } as Record<string, string>)[row.status]}
+          {({ unsupported: "Not a ride", completed: "Done", missed: "In the past", no_steps: "No steps to send", unconvertible: "Can't send" } as Record<string, string>)[row.status]}
         </Button>
       {/if}
     </div>
@@ -101,6 +101,12 @@
           {#if row.ftp}<span>FTP {Math.round(row.ftp)} W</span>{/if}
         </div>
       </div>
+
+      {#if row.problem}
+        <p class="rounded-xl border border-changed/60 bg-card px-4 py-3 text-[13.5px]">
+          <b class="font-semibold text-warn">This workout can't be sent as planned.</b> {row.problem}, then refresh the week.
+        </p>
+      {/if}
 
       {#key row.eventId}
         <PowerChart segs={row.profile ?? []} steps={row.steps} ftp={row.ftp} />

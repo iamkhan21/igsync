@@ -4,7 +4,10 @@ use preferences::{Naming, Preferences};
 mod convert;
 mod igpsport;
 mod intervals;
+#[cfg(test)]
+mod mock_server;
 mod profile;
+mod send;
 mod store;
 mod updates;
 
@@ -18,12 +21,14 @@ fn account_guard() -> Result<std::sync::MutexGuard<'static, ()>> {
 }
 
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use time::Date;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
+use convert::Unsendable;
 use igpsport::Igp;
 use intervals::CalendarWorkout;
 use store::{Settings, ICU_API_KEY, IGP_PASSWORD};
@@ -112,9 +117,11 @@ fn save_settings(
             s.uploaded.clear();
             s.sent.clear();
             s.verified.clear();
+            s.unconfirmed.clear();
             s.preferences.automatic = false;
         }
         store::save(&app, &s)?;
+        forget_session();
         if let Some(p) = password {
             store::set_secret(IGP_PASSWORD, &p)?;
         }
@@ -145,6 +152,7 @@ fn clear_secrets() -> Result<()> {
 fn forget_credentials(app: AppHandle) -> Result<(), String> {
     let _guard = EXCLUSIVE.try_lock().map_err(|_| "Another operation is in progress")?;
     let _account = account_guard().map_err(err)?;
+    forget_session();
     clear_secrets().map_err(err)?;
     store::save(&app, &Settings::default()).map_err(err)
 }
@@ -179,6 +187,44 @@ fn read_account(app: &AppHandle) -> Result<(Settings, String, String)> {
     Ok((settings, password, api_key))
 }
 
+/// The last iGPSPORT login, kept in memory only so each week load or upload doesn't log in again.
+struct Session {
+    user: String,
+    token: String,
+    since: Instant,
+}
+static SESSION: std::sync::Mutex<Option<Session>> = std::sync::Mutex::new(None);
+const SESSION_AGE: Duration = Duration::from_secs(30 * 60);
+
+fn session() -> std::sync::MutexGuard<'static, Option<Session>> {
+    SESSION.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn forget_session() {
+    *session() = None;
+}
+
+/// iGPSPORT and the ids of its custom workouts. Listing them doubles as the check that a
+/// remembered login still works.
+async fn open_igpsport(app: &AppHandle, client: &reqwest::Client, user: &str, password: &str) -> Result<(Igp, HashSet<i64>)> {
+    let token = session()
+        .as_ref()
+        .filter(|s| s.user == user && s.since.elapsed() < SESSION_AGE)
+        .map(|s| s.token.clone());
+    if let Some(token) = token {
+        let igp = Igp::resume(client.clone(), token);
+        if let Ok(ids) = igp.custom_workout_ids().await {
+            return Ok((igp, ids));
+        }
+        forget_session();
+    }
+    log(app, "Logging in to iGPSPORT…");
+    let igp = Igp::login(client.clone(), user, password).await?;
+    let ids = igp.custom_workout_ids().await?;
+    *session() = Some(Session { user: user.into(), token: igp.token().into(), since: Instant::now() });
+    Ok((igp, ids))
+}
+
 async fn prepare(app: &AppHandle, oldest: &str, newest: &str) -> Result<Ctx> {
     let (oldest, newest) = (parse_date(oldest)?, parse_date(newest)?);
     if newest < oldest {
@@ -190,13 +236,11 @@ async fn prepare(app: &AppHandle, oldest: &str, newest: &str) -> Result<Ctx> {
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(format!("igsync/{}", app.package_info().version))
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(Duration::from_secs(30))
         .build()?;
 
-    log(app, "Logging in to iGPSPORT…");
-    let igp = Igp::login(client.clone(), &settings.igp_user, &password).await?;
+    let (igp, live_ids) = open_igpsport(app, &client, &settings.igp_user, &password).await?;
     drop(password);
-    let live_ids = igp.custom_workout_ids().await?;
     log(app, format!("{} custom workouts on iGPSPORT.", live_ids.len()));
 
     log(app, format!("Fetching planned workouts {oldest} … {newest} from intervals.icu…"));
@@ -219,8 +263,12 @@ struct PlannedRow {
     date: String,
     name: String,
     activity_type: String,
-    /// "new" | "on_igpsport" | "changed" | "unsupported" | "no_steps" | "completed" | "missed"
+    /// "new" | "on_igpsport" | "changed" | "unsupported" | "no_steps" | "unconvertible" | "completed" | "missed"
     status: &'static str,
+    /// Why an "unconvertible" workout can't be sent.
+    problem: Option<String>,
+    /// A "changed" workout that differs only by your naming setting, not by an edit.
+    renamed: bool,
     duration_secs: f64,
     load: Option<f64>,
     profile: Vec<profile::Seg>,
@@ -246,8 +294,10 @@ fn status_of(ctx: &Ctx, w: &CalendarWorkout) -> &'static str {
     if !CYCLING_TYPES.contains(&w.activity_type.as_str()) {
         return "unsupported";
     }
-    if convert::icu_workout_to_igps(&w.name, &w.description, &w.workout_doc, None).is_none() {
-        return "no_steps";
+    match convert::icu_workout_to_igps(&w.name, &w.description, &w.workout_doc, None) {
+        Ok(_) => {}
+        Err(Unsendable::NoSteps) => return "no_steps",
+        Err(Unsendable::Step(_)) => return "unconvertible",
     }
     let key = w.event_id.to_string();
     match ctx.settings.uploaded.get(&key) {
@@ -260,6 +310,14 @@ fn status_of(ctx: &Ctx, w: &CalendarWorkout) -> &'static str {
             }
         }
         _ => "new",
+    }
+}
+
+/// Whether a "changed" workout is the plan we sent, only under another name format.
+fn is_renamed(ctx: &Ctx, w: &CalendarWorkout) -> bool {
+    match ctx.settings.sent.get(&w.event_id.to_string()) {
+        Some(sent) => cleanup::original_title(w, sent).is_some(),
+        None => true,
     }
 }
 
@@ -294,12 +352,18 @@ async fn preview(app: AppHandle, oldest: String, newest: String) -> Result<Vec<P
         .iter()
         .map(|w| {
             let segs = profile::profile(&w.workout_doc);
+            let status = status_of(&ctx, w);
             PlannedRow {
                 event_id: w.event_id,
                 date: w.start_date.clone(),
                 name: w.name.clone(),
                 activity_type: w.activity_type.clone(),
-                status: status_of(&ctx, w),
+                status,
+                problem: (status == "unconvertible")
+                    .then(|| convert::icu_workout_to_igps(&w.name, &w.description, &w.workout_doc, None).err())
+                    .flatten()
+                    .map(|e| e.to_string()),
+                renamed: status == "changed" && is_renamed(&ctx, w),
                 duration_secs: profile::duration(&w.workout_doc, &segs),
                 load: w.load,
                 profile: segs,
@@ -380,16 +444,35 @@ async fn run_upload(
         }
 
         let update_id = if on_igp { stored } else { None };
-        let Some(body) = convert::icu_workout_to_igps(&naming.title(w), &w.description, &w.workout_doc, update_id)
-        else {
-            log(app, format!("⚠ {label} — no structured steps (add steps in intervals.icu)"));
-            sum.skipped += 1;
-            continue;
+        let body = match convert::icu_workout_to_igps(&naming.title(w), &w.description, &w.workout_doc, update_id) {
+            Ok(body) => body,
+            Err(problem) => {
+                log(app, format!("⚠ {label} — not sent: {problem}"));
+                sum.skipped += 1;
+                continue;
+            }
         };
+        let missing = convert::missing_targets(&w.workout_doc);
+        if missing > 0 {
+            log(app, format!("⚠ {label} — steps sent without a target: {missing}. Check your FTP and heart rate settings in intervals.icu"));
+        }
+
+        // Checkpoint before creating, so even a crash mid-request can't cause a duplicate.
+        let retry = ctx.settings.unconfirmed.contains_key(&key);
+        if update_id.is_none() && !retry {
+            let known = ctx.live_ids.iter().copied().collect();
+            ctx.settings.unconfirmed.insert(key.clone(), known);
+            store::save(app, &ctx.settings)?;
+        }
 
         log(app, format!("Uploading {label}…"));
         progress(app, w.event_id, "uploading");
-        let res = ctx.igp.upload_workout(&body).await;
+        let res = if update_id.is_some() {
+            ctx.igp.upload_workout(&body).await
+        } else {
+            let mapped = ctx.settings.uploaded.values().copied().collect();
+            send::create(&ctx.igp, &body, &ctx.settings.unconfirmed[&key], &mapped, retry.then_some(&ctx.live_ids)).await
+        };
         progress(app, w.event_id, if matches!(res, Ok(Some(_))) { "done" } else { "failed" });
         match res {
             Ok(Some(id)) => {
@@ -404,6 +487,7 @@ async fn run_upload(
                 ctx.settings.uploaded.insert(key.clone(), id);
                 ctx.settings.sent.insert(key.clone(), print);
                 ctx.settings.verified.remove(&key);
+                ctx.settings.unconfirmed.remove(&key);
                 // Checkpoint after each success so a later failure can't cause duplicates.
                 store::save(app, &ctx.settings)?;
                 if let Some(snapshot) = verify(app, &ctx.igp, id, &body, &label).await {
@@ -443,9 +527,8 @@ async fn run_upload(
     Ok(sum)
 }
 
-/// Read the workout back and check iGPSPORT kept every step and both targets.
+/// Read the workout back and check iGPSPORT kept every step, its length and its targets.
 async fn verify(app: &AppHandle, igp: &Igp, id: i64, sent: &serde_json::Value, label: &str) -> Option<String> {
-    let want = convert::counts(&sent["data"]["structure"]);
     let stored = match igp.workout_detail(id).await {
         Ok(Some(d)) => d,
         Ok(None) | Err(_) => {
@@ -453,13 +536,15 @@ async fn verify(app: &AppHandle, igp: &Igp, id: i64, sent: &serde_json::Value, l
             return None;
         }
     };
-    let structure = stored.get("structure").or_else(|| stored.pointer("/data/structure"));
-    let Some(structure) = structure else {
+    let Some(structure) = send::payload(&stored).get("structure") else {
         log(app, format!("  ? {label} — read-back had no step list to compare"));
         return None;
     };
-    let got = convert::counts(structure);
-    if got == want {
+    if let Some(problem) = convert::difference(&sent["data"]["structure"], structure) {
+        log(app, format!("  ⚠ {label} — iGPSPORT stored it differently: {problem}"));
+        None
+    } else {
+        let got = convert::counts(structure);
         log(
             app,
             format!(
@@ -468,21 +553,20 @@ async fn verify(app: &AppHandle, igp: &Igp, id: i64, sent: &serde_json::Value, l
             ),
         );
         Some(cleanup::snapshot(id, &stored))
-    } else {
-        log(
-            app,
-            format!(
-                "  ⚠ {label} — iGPSPORT stored {} steps / {} power-HR / {} cadence, sent {} / {} / {}",
-                got.steps, got.main, got.second, want.steps, want.main, want.second
-            ),
-        );
-        None
     }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Must stay the first plugin. Two copies would overwrite each other's settings and
+        // could send a workout twice, so a second launch just brings up the first window.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             updates::check_update,

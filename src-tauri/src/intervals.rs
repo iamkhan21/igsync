@@ -32,14 +32,13 @@ pub async fn fetch_completed_event_ids(
         .json()
         .await
         .context("intervals.icu returned invalid JSON")?;
-    Ok(data
-        .as_array()
+    data.as_array()
         .map(|acts| {
             acts.iter()
                 .filter_map(|a| a.get("paired_event_id").and_then(Value::as_i64))
                 .collect()
         })
-        .context("Invalid intervals.icu activity list")?)
+        .context("Invalid intervals.icu activity list")
 }
 
 pub struct CalendarWorkout {
@@ -87,6 +86,10 @@ pub async fn fetch_calendar_workouts(
     }
     let resp = resp.error_for_status().context("intervals.icu events request failed")?;
     let data: Value = resp.json().await.context("intervals.icu returned invalid JSON")?;
+    parse_events(&data)
+}
+
+fn parse_events(data: &Value) -> Result<Vec<CalendarWorkout>> {
     let Some(events) = data.as_array() else {
         bail!("intervals.icu events response is not a list");
     };
@@ -114,4 +117,27 @@ pub async fn fetch_calendar_workouts(
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn keeps_only_structured_workouts() {
+        let events = json!([
+            { "id": 1, "category": "WORKOUT", "name": "Tempo", "type": "VirtualRide",
+              "start_date_local": "2026-12-22T00:00:00", "workout_doc": { "steps": [] }, "icu_training_load": 80 },
+            { "id": 2, "category": "WORKOUT", "name": "", "start_date_local": "2026-12-23T00:00:00", "workout_doc": {} },
+            { "id": 3, "category": "NOTE", "workout_doc": {} },
+            { "id": 4, "category": "WORKOUT", "workout_doc": null },
+            { "category": "WORKOUT", "workout_doc": {} }
+        ]);
+        let found = parse_events(&events).unwrap();
+        assert_eq!(found.iter().map(|w| w.event_id).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!((found[0].start_date.as_str(), found[0].load), ("2026-12-22", Some(80.0)));
+        assert_eq!((found[1].name.as_str(), found[1].activity_type.as_str()), ("Workout", "Ride"));
+        assert!(parse_events(&json!({ "error": "x" })).is_err());
+    }
 }

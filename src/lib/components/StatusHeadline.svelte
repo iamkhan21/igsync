@@ -30,7 +30,7 @@
           <LoaderCircle class="size-5.5 flex-none animate-spin" />Checking {which}…
         {:else if n}
           <CircleArrowUp class="size-6 flex-none text-primary-text" strokeWidth={2.2} />{plural(n, "workout")} to send to your bike
-        {:else if app.skippedCount || app.unstructuredCount}
+        {:else if app.skippedCount || app.unstructuredCount || app.unconvertibleCount}
           <CircleMinus class="size-6 flex-none text-warn" />Nothing selected to send
         {:else if app.onBikeCount}
           <CircleCheck class="size-6 flex-none text-ok" strokeWidth={2.2} />iGPSPORT is up to date
@@ -41,12 +41,13 @@
       <div class="mt-1.5 flex flex-wrap gap-x-4 gap-y-1.5 text-[13px] text-muted-foreground">
         {#if checking}
           <span>Reading intervals.icu and iGPSPORT</span>
-        {:else if n || app.skippedCount || app.unstructuredCount}
+        {:else if n || app.skippedCount || app.unstructuredCount || app.unconvertibleCount}
           {#if app.newCount}<span class="inline-flex items-center gap-1.5">{@render dot("border-2 border-primary-text")}{app.newCount} new</span>{/if}
           {#if app.changedCount}<span class="inline-flex items-center gap-1.5">{@render dot("bg-changed")}{app.changedCount} changed since you sent {app.changedCount === 1 ? "it" : "them"}</span>{/if}
           {#if app.onBikeCount}<span class="inline-flex items-center gap-1.5">{@render dot("bg-ok")}{app.onBikeCount} on iGPSPORT</span>{/if}
           {#if app.skippedCount}<span class="inline-flex items-center gap-1.5">{@render dot("bg-faint")}{app.skippedCount} skipped</span>{/if}
           {#if app.unstructuredCount}<span>{plural(app.unstructuredCount, "ride")} without steps</span>{/if}
+          {#if app.unconvertibleCount}<span class="text-warn">{plural(app.unconvertibleCount, "ride")} can't be sent</span>{/if}
         {:else if app.ahead.length}
           <span>{plural(app.onBikeCount, "workout")} on iGPSPORT · open the iGPSPORT app to sync your head unit</span>
         {:else if nothingLeft && app.weekOffset === 0}

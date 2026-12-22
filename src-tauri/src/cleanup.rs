@@ -1,5 +1,5 @@
 use crate::{
-    err, named_fingerprint, parse_date, prepare, store, CalendarWorkout, Ctx, Naming, Preferences,
+    err, named_fingerprint, parse_date, prepare, send::payload, store, CalendarWorkout, Ctx, Naming, Preferences,
     CYCLING_TYPES, EXCLUSIVE,
 };
 use anyhow::{ensure, Context, Result};
@@ -31,7 +31,7 @@ fn eligible(p: Preferences, date: Date, today: Date, completed: bool) -> bool {
 
 // Reconstruct the title last sent, even after a change of naming preferences.
 // Skip legacy uploads without a fingerprint and subsequently edited plans.
-fn original_title(w: &CalendarWorkout, sent: &str) -> Option<String> {
+pub fn original_title(w: &CalendarWorkout, sent: &str) -> Option<String> {
     use Naming::*;
     [Original, Date, Weekday, DateWeekday, Duration, DateDuration]
         .into_iter()
@@ -69,13 +69,6 @@ fn candidate(ctx: &Ctx, w: &CalendarWorkout, today: Date, p: Preferences) -> Opt
         completed,
         revision: String::new(),
     })
-}
-
-fn payload(detail: &serde_json::Value) -> &serde_json::Value {
-    detail
-        .get("data")
-        .filter(|v| v.is_object())
-        .unwrap_or(detail)
 }
 
 pub fn snapshot(id: i64, detail: &serde_json::Value) -> String {
@@ -207,6 +200,48 @@ mod tests {
         assert!(!eligible(p, now - Duration::DAY, now, false));
         p.automatic = true;
         assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn only_unedited_uploads_of_ours_are_candidates() {
+        let today = parse_date("2026-12-20").unwrap();
+        let w = CalendarWorkout {
+            event_id: 12,
+            name: "Tempo".into(),
+            description: String::new(),
+            activity_type: "Ride".into(),
+            workout_doc: serde_json::json!({ "steps": [{ "duration": 600 }] }),
+            start_date: "2026-12-01".into(),
+            load: None,
+        };
+        let ctx = || {
+            let mut settings = store::Settings::default();
+            settings.uploaded.insert("12".into(), 34);
+            settings.sent.insert("12".into(), named_fingerprint(&w, Naming::Date));
+            Ctx {
+                settings,
+                igp: crate::igpsport::Igp::at(String::new()),
+                live_ids: [34].into(),
+                calendar: vec![],
+                completed: Default::default(),
+                today: today.to_string(),
+            }
+        };
+        let find = |c: &Ctx| candidate(c, &w, today, Preferences::default());
+
+        // The title is the one it was sent with, whatever the naming setting is now.
+        let row = find(&ctx()).unwrap();
+        assert_eq!((row.id.as_str(), row.title.as_str(), row.completed), ("34", "1 Dec · Tempo", false));
+
+        let mut gone = ctx();
+        gone.live_ids.clear();
+        assert!(find(&gone).is_none());
+        let mut edited = ctx();
+        edited.settings.sent.insert("12".into(), "other".into());
+        assert!(find(&edited).is_none());
+        let mut shared = ctx();
+        shared.settings.uploaded.insert("13".into(), 34);
+        assert!(find(&shared).is_none());
     }
 
     #[test]

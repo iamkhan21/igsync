@@ -77,6 +77,11 @@ follow the [release guide](RELEASING.md).
 
 Only bike workouts are sent (Ride, MTB, Gravel, Virtual, …).
 
+Every step needs a time. A workout with a step set only by distance shows as
+*Can't send*, because leaving that step out would change the workout. Heart rate
+targets given as a percentage or a range of zones need your threshold or maximum
+heart rate in intervals.icu. Without it, those steps are sent with no target.
+
 ## Where things are stored
 
 | What | Where |
